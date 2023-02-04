@@ -1,0 +1,10 @@
+SERVER (192.168.1.200): taskset -c 0-15 memcached -u nobody -t 16 -m 16G -c 8192 -b 8192 -B binary
+
+## client preloads memcached server with dataset
+CLIENT (192.168.19.34): ./mutilate --binary -s 192.168.19.136 --loadonly -K fb_key -V fb_value
+
+## launch a agent first
+AGENT-1 (192.168.1.202): taskset -c 0-15 ./mutilate --agentmode --threads=16
+
+## client starts experiment, tells agent to make request to server
+CLIENT (192.168.1.201): taskset -c 0 ./mutilate --binary -s 192.168.19.136 --noload --agent=192.168.19.39,192.168.19.37,192.168.19.34,192.168.19.38  --threads=1 --keysize=fb_key --valuesize=fb_value --iadist=fb_ia --update=0.25 --depth=4 --measure_depth=1 --connections=16 --measure_connections=32 --measure_qps=2000  --time=30 --scan=10000:150000:10000

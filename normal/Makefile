@@ -59,33 +59,33 @@ gcc-dir:
 	git clone --depth 1 --branch releases/gcc-9.3.0 'https://github.com/gcc-mirror/gcc.git'
 	cd ./gcc; ./contrib/download_prerequisites
 
-#gcc-build:
-#	- mkdir $@
-#	- mkdir gcc-install
-#	cd $@; \
-#          TARGET=x86_64-elf ../gcc/configure --target=$(TARGET) \
-#          --enable-languages=c,c++ --without-headers \
-#          --with-multilib-list=m64 --disable-multilib
-#	make -C $@ all-gcc $(PARALLEL)
-#	make -C $@ all-target-libgcc CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
-
-gcc-build-cpp:
+gcc-build:
 	- mkdir $@
 	- mkdir gcc-install
-	# Build for 64 bit only
 	cd $@; \
-	  TARGET=x86_64-elf ../gcc/configure --target=$(TARGET) \
-	  --enable-languages=c,c++ --without-headers \
-	  --with-multilib-list=m64 --disable-multilib
+          TARGET=x86_64-elf ../gcc/configure --target=$(TARGET) \
+          --enable-languages=c,c++ --without-headers \
+          --with-multilib-list=m64 --disable-multilib
 	make -C $@ all-gcc $(PARALLEL)
-	# Expect this to fail.
-	- make -C $@ all-target-libgcc CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' \
-		CXXFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
-	- make -C $@ all-target-libstdc++-v3 CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' \
-		CXXFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
-#	- make -C $@ install-gcc $(PARALLEL)
-#	- make -C $@ install-target-libgcc $(PARALLEL)
-#	- make -C $@ install-target-libstdc++-v3
+	make -C $@ all-target-libgcc CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
+
+#gcc-build-cpp:
+#	- mkdir $@
+#	- mkdir gcc-install
+#	# Build for 64 bit only
+#	cd $@; \
+#	  TARGET=x86_64-elf ../gcc/configure --target=$(TARGET) \
+#	  --enable-languages=c,c++ --without-headers \
+#	  --with-multilib-list=m64 --disable-multilib
+#	make -C $@ all-gcc $(PARALLEL)
+#	# Expect this to fail.
+#	- make -C $@ all-target-libgcc CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' \
+#		CXXFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
+#	- make -C $@ all-target-libstdc++-v3 CFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' \
+#		CXXFLAGS_FOR_TARGET='-ggdb -O2 -mno-red-zone' $(PARALLEL)
+##	- make -C $@ install-gcc $(PARALLEL)
+##	- make -C $@ install-target-libgcc $(PARALLEL)
+##	- make -C $@ install-target-libstdc++-v3
 
 #-----------------------------------------------------------------------------
 #-----------------------------------------------------------------------------
