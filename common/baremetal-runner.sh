@@ -17,16 +17,28 @@ boot() {
 		echo "Missing node name as first parameter"
 		exit 1
 	fi
-	if [[ -z $2 ]] || [ ! -d $2 ]; then
-		echo "Missing or invalid base directory for TFTP server"
+	if [[ -z $2 ]]; then
+		echo "Missing base directory for TFTP server"
 		exit 1
 	fi
-	if [[ -z $3 ]] || [ ! -f $3]; then
+	if [ ! -d $2 ]; then
+		echo "Invalid base directory for TFTP server"
+		exit 1
+	fi
+	if [[ -z $3 ]]; then
 		echo "Missing kernel file argument"
 		exit 1
 	fi
-	if [[ -z $4 ]] || [ ! -f $4]; then
+	if [ ! -f $3 ]; then
+		echo "Invalid kernel file argument"
+		exit 1
+	fi
+	if [[ -z $4 ]]; then
 		echo "Missing initrd file argument"
+		exit 1
+	fi
+	if [ ! -f $4 ]; then
+		echo "Invalid initrd file argument"
 		exit 1
 	fi
 	if [[ -z $5 ]]; then
@@ -57,13 +69,26 @@ boot() {
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$MAC
 	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $6" >> $2/pxelinux.cfg/$MAC
 
-	# Turn on the console for the target machine, reboot it, and wait until it is ready
+	# Toggle the console for the target machine, reboot it, and wait until it is ready
+	openstack baremetal node console disable $1
 	openstack baremetal node console enable $1
 	# Parse Console options for boot target
 	console=`openstack baremetal node console show $1 -f json | jq -r '.console_info.url' | sed 's/\/\///g'`
 	# Reboot and wait for console text to show the machine as ready
 	openstack baremetal node reboot $1
-	socat STDOUT $console | grep -m 1 "UKL BOOTED"
+	# Setup a FIFO to send commands to socat (we have to stop it by sending \~. twice)
+	rm -f .boot.log out out_pid
+	mkfifo out
+	sleep infinity > out &
+	echo $! > out_pid
+	cat out | socat STDIO,escape=0x1d $console > .boot.log &
+	( tail -F .boot.log & ) | grep -q "UKL BOOTED"
+	echo "\~." > out
+	echo "\~." > out
+	sleep 5
+	kill -9 $(cat out_pid)
+	rm out_pid
+	rm out
 }
 
 which openstack > /dev/null 2>&1
