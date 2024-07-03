@@ -81,8 +81,8 @@ boot() {
 	mkfifo out
 	sleep infinity > out &
 	echo $! > out_pid
-	cat out | socat STDIO,escape=0x1d $console > .boot.log &
-	( tail -F .boot.log & ) | grep -q "UKL BOOTED"
+	cat out | socat STDIO,escape=0x1d $console > boot.log &
+	( tail -F boot.log & ) | grep -q "UKL BOOTED"
 	echo "\~." > out
 	echo "\~." > out
 	sleep 5
