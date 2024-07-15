@@ -25,8 +25,7 @@ if len(sys.argv) < 2:
     exit(1)
 
 times = load_data(sys.argv[1])
-
-total = sns.histplot(data=times, x="time", kde=False)
+total = sns.histplot(data=times, x="time")
 total.set(xlabel='Time (nanoseconds)')
 fig = total.get_figure()
 fig.savefig('all_times.pdf')

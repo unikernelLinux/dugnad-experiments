@@ -51,8 +51,8 @@ boot() {
 		echo "Failed to look up node $1 with openstack"
 		exit 1
 	fi
-	MAC=`echo $ret | awk '{ print $2 }' | sed 's/:/-/g'`
-	MAC=01-$MAC
+	MAC=`echo $ret | awk '{ print $2 }'`
+	CFG=01-`echo $MAC | sed 's/:/-/g'`
 
 	# Setup the tftp config
 	unlink $2/ukl/$5 || true
@@ -60,14 +60,14 @@ boot() {
 	cp $3 $2/ukl/$5
 	cp $4 $2/ukl/$5.cpio.xz
 
-	unlink $2/pxelinux.cfg/$MAC || true
-	echo "default menu.c32" > $2/pxelinux.cfg/$MAC
-	echo "prompt 0" >> $2/pxelinux.cfg/$MAC
-	echo "timeout 1" >> $2/pxelinux.cfg/$MAC
-	echo "label $5" >> $2/pxelinux.cfg/$MAC
-	echo "menu default" >> $2/pxelinux.cfg/$MAC
-	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$MAC
-	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $6" >> $2/pxelinux.cfg/$MAC
+	unlink $2/pxelinux.cfg/$CFG || true
+	echo "default menu.c32" > $2/pxelinux.cfg/$CFG
+	echo "prompt 0" >> $2/pxelinux.cfg/$CFG
+	echo "timeout 1" >> $2/pxelinux.cfg/$CFG
+	echo "label $5" >> $2/pxelinux.cfg/$CFG
+	echo "menu default" >> $2/pxelinux.cfg/$CFG
+	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
+	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC" >> $2/pxelinux.cfg/$CFG
 
 	# Toggle the console for the target machine, reboot it, and wait until it is ready
 	openstack baremetal node console disable $1
@@ -77,14 +77,14 @@ boot() {
 	# Reboot and wait for console text to show the machine as ready
 	openstack baremetal node reboot $1
 	# Setup a FIFO to send commands to socat (we have to stop it by sending \~. twice)
-	rm -f .boot.log out out_pid
+	rm -f boot.log out out_pid
 	mkfifo out
 	sleep infinity > out &
 	echo $! > out_pid
 	cat out | socat STDIO,escape=0x1d $console > boot.log &
-	( tail -F boot.log & ) | grep -q "UKL BOOTED"
-	echo "\~." > out
-	echo "\~." > out
+	timeout -k 1200 900 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
+	echo "~." > out
+	echo "~." > out
 	sleep 5
 	kill -9 $(cat out_pid)
 	rm out_pid
