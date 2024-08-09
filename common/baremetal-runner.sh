@@ -81,11 +81,14 @@ boot() {
 	mkfifo out
 	sleep infinity > out &
 	echo $! > out_pid
-	cat out | socat STDIO,escape=0x1d $console > boot.log &
+	cat out | socat STDIO $console > boot.log &
 	timeout -k 1200 900 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
-	echo "~." > out
-	echo "~." > out
 	sleep 5
+}
+
+cleanup() {
+	echo "~." > out
+	echo "~." > out
 	kill -9 $(cat out_pid)
 	rm out_pid
 	rm out
