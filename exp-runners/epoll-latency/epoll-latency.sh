@@ -28,15 +28,16 @@ build() {
 run() {
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
-	boot "$2" "$3" "$1/vmlinuz" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
 	fin=1
-	while [ fin != 0 ] ; do
-		timeout -k 90s 60s \
+	while [ "$fin" != "0" ] ; do
+		boot "$2" "$3" "$1/vmlinuz" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
+		timeout -k 330s 300s \
 			taskset -c $CPU0 \
-			redis-benchmark -h $4 -n 500000 -P 1 -t set -c 1
+			redis-benchmark -h $4 -n 1000000 -P 1 -t set -c 1
 		fin=$?
 	done
 	sshpass -p "root" scp root@$4:/redis-event-log.txt .
+	cleanup
 	popd
 }
 

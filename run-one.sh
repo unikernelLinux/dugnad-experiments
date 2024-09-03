@@ -14,7 +14,7 @@ source common/baremetal-runner.sh
 init $2
 
 set -x
-set -e
+#set -e
 
 source config.sh
 

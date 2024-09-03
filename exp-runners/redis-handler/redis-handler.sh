@@ -20,8 +20,28 @@ build() {
 
 	autoreconf -i
 	./configure --with-program=redis
-	make clean
+	make app-clean kern-clean
 	make -j`nproc`
+	mv vmlinuz vmlinuz-handler
+
+	pushd redis/
+	if [ ! -d redis ] ; then
+		git clone https://github.com/unikernelLinux/redis.git
+	fi
+	pushd redis
+	git checkout redis-ukl
+	popd
+	popd
+
+	pushd linux
+	git checkout ukl-full
+	popd
+
+	autoreconf -i
+	./configure --with-program=redis
+	make app-clean kern-clean
+	make -j`nproc`
+	mv vmlinuz vmlinuz-ukl
 	popd
 }
 
@@ -29,19 +49,25 @@ run() {
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
 
-	for ((j = 1 ; j < $RUNS ; j++))
+	for system in "handler" "ukl"
 	do
-		LOG=$EXP_NAME-$j
-		boot "$2" "$3" "$1/vmlinuz" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
-		# Run the benchmark
-		timeout -k 90s 60s \
-			taskset -c $CPU0 \
-			memtier_benchmark -h $4 -n $REPS --hdr-file-prefix=$LOG --json-out-file=$LOG.json -c 1 -t 1
+		fin=1
+		while [ "$fin" != "0" ]
+		do
+			LOG=$EXP_NAME-$system
+			boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
+			# Run the benchmark
+			timeout -k 60s 30s \
+				taskset -c $CPU0 \
+				memtier_benchmark -h $4 -n $REPS --hdr-file-prefix=$LOG --json-out-file=$LOG.json -c 1 -t 1 \
+				--print-percentiles=10,50,90,95,99,99.9,99.99,100
+			fin=$?
 
-		cleanup
+			cleanup
 
-		# Give socat a few seconds to shut down before we boot again
-		sleep 5
+			# Give socat a few seconds to shut down before we boot again
+			sleep 5
+		done
 	done
 	popd
 }

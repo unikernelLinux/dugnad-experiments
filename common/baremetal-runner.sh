@@ -74,6 +74,13 @@ boot() {
 	openstack baremetal node console enable $1
 	# Parse Console options for boot target
 	console=`openstack baremetal node console show $1 -f json | jq -r '.console_info.url' | sed 's/\/\///g'`
+	# Occasionally, openstack loses its mind and returns an empty console config for nodes, keep trying until we
+	# get one that works.
+	while [ "$console" == "null" ] ; do
+		openstack baremetal node console disable $1
+		openstack baremetal node console enable $1
+		console=`openstack baremetal node console show $1 -f json | jq -r '.console_info.url' | sed 's/\/\///g'`
+	done
 	# Reboot and wait for console text to show the machine as ready
 	openstack baremetal node reboot $1
 	# Setup a FIFO to send commands to socat (we have to stop it by sending \~. twice)
@@ -82,7 +89,7 @@ boot() {
 	sleep infinity > out &
 	echo $! > out_pid
 	cat out | socat STDIO $console > boot.log &
-	timeout -k 1200 900 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
+	timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
 	sleep 5
 }
 
