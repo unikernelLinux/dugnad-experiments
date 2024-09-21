@@ -5,7 +5,7 @@
 [[ -z "${RUNS}" ]] && RUNS=10
 
 # redis-benchmark configurationd
-[[ -z "${REPS}" ]] && REPS=100000
+[[ -z "${REPS}" ]] && REPS=1000000
 [[ -z "${CONCURRENT_CONNS}" ]] && CONCURRENT_CONNS=1
 [[ -z "${PAYLOAD_SIZE}" ]] && PAYLOAD_SIZE=3
 [[ -z "${PIPELINING}" ]] && PIPELINING=1

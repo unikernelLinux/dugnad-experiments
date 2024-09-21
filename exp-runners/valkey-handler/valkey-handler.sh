@@ -1,15 +1,15 @@
 #!/bin/bash
 
-EXP_NAME="redis-event-handler"
+EXP_NAME="valkey-event-handler"
 
 build() {
 	pushd $1
 
-	pushd redis/
-	if [ ! -d redis ] ; then
-		git clone https://github.com/unikernelLinux/redis.git
+	pushd valkey/
+	if [ ! -d valkey ] ; then
+		git clone https://github.com/unikernelLinux/valkey.git
 	fi
-	pushd redis
+	pushd valkey
 	git checkout event-handler
 	popd
 	popd
@@ -19,17 +19,17 @@ build() {
 	popd
 
 	autoreconf -i
-	./configure --with-program=redis
+	./configure --with-program=valkey
 	make app-clean kern-clean
 	make -j`nproc`
 	mv vmlinuz vmlinuz-handler
 
-	pushd redis/
-	if [ ! -d redis ] ; then
-		git clone https://github.com/unikernelLinux/redis.git
+	pushd valkey/
+	if [ ! -d valkey ] ; then
+		git clone https://github.com/unikernelLinux/valkey.git
 	fi
-	pushd redis
-	git checkout redis-ukl
+	pushd valkey
+	git checkout valkey-ukl
 	popd
 	popd
 
@@ -38,7 +38,7 @@ build() {
 	popd
 
 	autoreconf -i
-	./configure --with-program=redis
+	./configure --with-program=valkey
 	make app-clean kern-clean
 	make -j`nproc`
 	mv vmlinuz vmlinuz-ukl
@@ -57,7 +57,7 @@ run() {
 			LOG=$EXP_NAME-$system
 			boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
 			# Run the benchmark
-			timeout -k 60s 30s \
+			timeout -k 130s 120s \
 				taskset -c $CPU0 \
 				memtier_benchmark -h $4 -n $REPS --hdr-file-prefix=$LOG --json-out-file=$LOG.json -c 1 -t 1 \
 				--print-percentiles=10,50,90,95,99,99.9,99.99,100
@@ -73,7 +73,7 @@ run() {
 }
 
 plot() {
-	echo "plot redis"
+	echo "plot valkey"
 }
 
 $(return >/dev/null 2>&1)
