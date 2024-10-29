@@ -37,7 +37,7 @@ run() {
 		fin=$?
 	done
 	sshpass -p "root" scp root@$4:/redis-event-log.txt .
-	cleanup
+	cleanup "$2"
 	popd
 }
 

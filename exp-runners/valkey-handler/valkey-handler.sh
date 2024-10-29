@@ -63,7 +63,7 @@ run() {
 				--print-percentiles=10,50,90,95,99,99.9,99.99,100
 			fin=$?
 
-			cleanup
+			cleanup "$2"
 
 			# Give socat a few seconds to shut down before we boot again
 			sleep 5

@@ -69,17 +69,18 @@ boot() {
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
 	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC" >> $2/pxelinux.cfg/$CFG
 
-	# Toggle the console for the target machine, reboot it, and wait until it is ready
+	# Enable console, setup a token, and reboot it
 	openstack baremetal node console disable $1
 	openstack baremetal node console enable $1
 	# Parse Console options for boot target
-	console=`openstack baremetal node console show $1 -f json | jq -r '.console_info.url' | sed 's/\/\///g'`
+	console=`openstack esi console auth token create $1 -f json | jq -r '.access_url'`
 	# Occasionally, openstack loses its mind and returns an empty console config for nodes, keep trying until we
 	# get one that works.
 	while [ "$console" == "null" ] ; do
 		openstack baremetal node console disable $1
 		openstack baremetal node console enable $1
-		console=`openstack baremetal node console show $1 -f json | jq -r '.console_info.url' | sed 's/\/\///g'`
+		openstack esi console auth token delete $1
+		console=`openstack esi console auth token create $1 -f json | jq -r '.access_url'`
 	done
 	# Reboot and wait for console text to show the machine as ready
 	openstack baremetal node reboot $1
@@ -88,7 +89,7 @@ boot() {
 	mkfifo out
 	sleep infinity > out &
 	echo $! > out_pid
-	cat out | socat STDIO $console > boot.log &
+	cat out | websocat $console > boot.log &
 	timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
 	sleep 5
 }
@@ -99,6 +100,7 @@ cleanup() {
 	kill -9 $(cat out_pid)
 	rm out_pid
 	rm out
+	openstack esi console auth token delete $1
 }
 
 which openstack > /dev/null 2>&1
