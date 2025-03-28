@@ -70,6 +70,7 @@ boot() {
 	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC" >> $2/pxelinux.cfg/$CFG
 
 	# Enable console, setup a token, and reboot it
+	openstack esi console auth token delete $1
 	openstack baremetal node console disable $1
 	openstack baremetal node console enable $1
 	# Parse Console options for boot target
