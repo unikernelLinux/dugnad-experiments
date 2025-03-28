@@ -19,18 +19,13 @@ build() {
 	popd
 
 	autoreconf -i
-	./configure --with-program=valkey
-	make app-clean kern-clean
+	./configure --with-program=valkey --enable-libupcall
+	make min-clean
 	make -j`nproc`
 	mv vmlinuz vmlinuz-handler
 
-	pushd valkey/
-	if [ ! -d valkey ] ; then
-		git clone https://github.com/unikernelLinux/valkey.git
-	fi
-	pushd valkey
+	pushd valkey/valkey
 	git checkout valkey-ukl
-	popd
 	popd
 
 	pushd linux
@@ -39,7 +34,7 @@ build() {
 
 	autoreconf -i
 	./configure --with-program=valkey
-	make app-clean kern-clean
+	make min-clean
 	make -j`nproc`
 	mv vmlinuz vmlinuz-ukl
 	popd
@@ -57,7 +52,7 @@ run() {
 			LOG=$EXP_NAME-$system
 			boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
 			# Run the benchmark
-			timeout -k 130s 120s \
+			timeout -k 370s 360s \
 				taskset -c $CPU0 \
 				memtier_benchmark -h $4 -n $REPS --hdr-file-prefix=$LOG --json-out-file=$LOG.json -c 1 -t 1 \
 				--print-percentiles=10,50,90,95,99,99.9,99.99,100
