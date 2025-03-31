@@ -39,7 +39,7 @@ run() {
 			LOG=$EXP_NAME-$system
 			boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" "1"
 			# Run the benchmark
-			tsc_mhz=$(grep -a "tsc: Refined TSC clocksource calibration" boot.log | cut -f2 -d ']' | cut -f7 -d ' ')
+			tsc_mhz=$(journalctl -k | grep "tsc: Refined TSC clocksource calibration" | cut -d ' ' -f11)
 			tsc_khz=$(bc <<< "$tsc_mhz * 1000" | cut -f1 -d '.')
 			timeout -k 370s 360s \
 				$1/$EXP_NAME/tcp_client -o ukl-std.tsv $4 $tsc_khz
