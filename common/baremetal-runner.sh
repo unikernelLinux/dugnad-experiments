@@ -92,7 +92,7 @@ boot() {
 	echo $! > out_pid
 	cat out | websocat -b $console > boot.log &
 	timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
-	sleep 5
+	sleep 10
 }
 
 cleanup() {
