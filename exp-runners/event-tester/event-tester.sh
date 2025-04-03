@@ -36,22 +36,30 @@ run() {
 
 	for system in "ukl"
 	do
-		fin=1
-		while [ "$fin" != "0" ]
+		for size in "32" "64" "128" "1024" "4096" "8192" "16384" "32768"
 		do
-			LOG=$EXP_NAME-$system
-			boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" "1"
-			# Run the benchmark
-			timeout -k 370s 360s \
-				$1/$EXP_NAME/tcp_client -c 4 -t 2000 -b 10 -T 40 -o ukl-std.tsv $4 $tsc_khz
-			fin=$?
+			fin=1
+			while [ "$fin" != "0" ]
+			do
+				LOG=$EXP_NAME-$system
+				boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" " \"-m ${size}\" " "1"
+				# Run the benchmark
+				timeout -k 370s 360s \
+					$1/$EXP_NAME/tcp_client -c 4 -t 2000 -b 10 -T 40 -m ${size} -o timers-${system}-${size}.tsv $4 $tsc_khz
+				fin=$?
 
-			sleep 10
+				sleep 10
 
-			cleanup "$2"
+				cleanup "$2"
 
-			# Give socat a few seconds to shut down before we boot again
-			sleep 5
+				# Wait until all the ephemeral ports are released before we move on
+				ports=$(netstat -an | grep ${4} | wc -l)
+				while [ "${ports}" != "0" ]
+				do
+					sleep 5
+					ports = $(netstat -an | grep ${4} | wc -l)
+				done
+			done
 		done
 	done
 	popd
