@@ -57,7 +57,7 @@ run() {
 				while [ "${ports}" != "0" ]
 				do
 					sleep 5
-					ports = $(netstat -an | grep ${4} | wc -l)
+					ports=$(netstat -an | grep ${4} | wc -l)
 				done
 			done
 		done
