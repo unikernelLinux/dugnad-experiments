@@ -36,29 +36,29 @@ run() {
 
 	for system in "ukl"
 	do
-		for size in "32" "64" "128" "1024" "4096" "8192" "16384" "32768"
+		for size in "32" "64" "128" "256" "512" "1024" "2048" "4096" "8192" "16384" "32768"
 		do
 			fin=1
 			while [ "$fin" != "0" ]
 			do
 				LOG=$EXP_NAME-$system
-				boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" " \"-m ${size}\" " "1"
-				# Run the benchmark
-				timeout -k 370s 360s \
-					$1/$EXP_NAME/tcp_client -c 4 -t 2000 -b 10 -T 40 -m ${size} -o timers-${system}-${size}.tsv $4 $tsc_khz
-				fin=$?
+				boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" " \"-m ${size}\" " "1" '!! Server is ready. !!'
 
-				sleep 10
-
-				cleanup "$2"
-
-				# Wait until all the ephemeral ports are released before we move on
+				# Wait until all the ephemeral ports are released before we start
 				ports=$(netstat -an | grep ${4} | wc -l)
 				while [ "${ports}" != "0" ]
 				do
 					sleep 5
 					ports=$(netstat -an | grep ${4} | wc -l)
 				done
+
+				# Run the benchmark
+				timeout -k 370s 360s \
+					$1/$EXP_NAME/tcp_client -c 4 -t 2000 -b 1 -T 40 -m ${size} \
+					-o timers-${system}-${size}.tsv -S perf-${system}-${size}.tsv $4 $tsc_khz
+				fin=$?
+
+				cleanup "$2"
 			done
 		done
 	done
