@@ -91,8 +91,13 @@ boot() {
 	sleep infinity > out &
 	echo $! > out_pid
 	cat out | websocat -b $console > boot.log &
-	timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
-	sleep 10
+
+	if [ -z "${10}" ] ; then
+		timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
+		sleep 5
+	else
+		timeout -k 600 450 bash -c "( tail -F boot.log & ) | grep -q \"${10}\""
+	fi
 }
 
 cleanup() {
