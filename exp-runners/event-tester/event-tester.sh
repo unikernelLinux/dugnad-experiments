@@ -54,7 +54,7 @@ run() {
 
 				# Run the benchmark
 				timeout -k 370s 360s \
-					$1/$EXP_NAME/tcp_client -c 4 -t 2000 -b 1 -T 40 -m ${size} \
+					$1/$EXP_NAME/tcp_client -c 4 -t 300 -b 1 -T 40 -m ${size} \
 					-o timers-${system}-${size}.tsv -S perf-${system}-${size}.tsv $4 $tsc_khz
 				fin=$?
 
