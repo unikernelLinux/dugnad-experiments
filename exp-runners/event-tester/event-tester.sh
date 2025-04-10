@@ -66,7 +66,11 @@ run() {
 }
 
 plot() {
-	echo "plot event-tester"
+	script=`realpath ./exp-runners/event-tester/plot.py`
+        pushd experiments/$EXP_NAME
+        $script
+        popd
+
 }
 
 $(return >/dev/null 2>&1)
