@@ -5,16 +5,6 @@ EXP_NAME="event-tester"
 build() {
 	pushd $1
 
-	#pushd linux
-	#git checkout event-api
-	#popd
-
-	#autoreconf -i
-	#./configure --with-program=event-tester --enable-libupcall
-	#make min-clean
-	#make -j`nproc`
-	#mv vmlinuz vmlinuz-handler
-
 	pushd linux
 	git checkout ukl-full
 	popd
@@ -24,6 +14,17 @@ build() {
 	make min-clean
 	make -j`nproc`
 	mv vmlinuz vmlinuz-ukl
+
+	pushd linux
+	git checkout event-api
+	popd
+
+	autoreconf -i
+	./configure --with-program=event-tester --enable-libupcall --with-event-system=upcall
+	make min-clean
+	make -j`nproc`
+	mv vmlinuz vmlinuz-upcall
+
 	popd
 }
 
@@ -34,7 +35,7 @@ run() {
 	tsc_mhz=$(journalctl -k | grep "tsc: Refined TSC clocksource calibration" | cut -d ' ' -f11)
 	tsc_khz=$(bc <<< "$tsc_mhz * 1000" | cut -f1 -d '.')
 
-	for system in "ukl"
+	for system in "upcall" "ukl"
 	do
 		for size in "32" "64" "128" "256" "512" "1024" "2048" "4096" "8192" "16384" "32768"
 		do

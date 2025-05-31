@@ -64,12 +64,13 @@ def load_data(path):
     transactions.sort(key=lambda x:x.duration())
     return transactions
 
-
 for sz in [ '32', '64', '128', '256', '512', '1024', '2048', '4096', '8192', '16384', '32768' ]:
-    tr = load_data(f"timers-ukl-{sz}.tsv")
-    durations = pd.DataFrame([ t.duration() for t in tr ], columns=['Latency in usec'])
-    print(f"Size {sz} latency min {durations.min(axis=0)['Latency in usec']} max {durations.max(axis=0)['Latency in usec']}")
-    plt.figure()
-    plt.title(f"Latency with {sz} byte payload")
-    fig = sns.histplot(data=durations)
-    plt.savefig(f"latency-{sz}.pdf")
+    for system in [ 'upcall', 'ukl' ]:
+        tr = load_data(f"timers-{system}-{sz}.tsv")
+        durations = pd.DataFrame([ t.duration() for t in tr ], columns=['Latency in usec'])
+        print(f"System {system} size {sz} latency min {durations.min(axis=0)['Latency in usec']} max {durations.max(axis=0)['Latency in usec']}")
+        fig = plt.figure()
+        plt.title(f"Latency with {sz} byte payload")
+        sns.histplot(data=durations)
+        plt.savefig(f"latency-{system}-{sz}.pdf")
+        plt.close()
