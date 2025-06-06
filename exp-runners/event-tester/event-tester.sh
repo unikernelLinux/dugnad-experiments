@@ -5,6 +5,8 @@ EXP_NAME="event-tester"
 build() {
 	pushd $1
 
+	rm -f vmlinuz-ukl vmlinuz-upcall
+
 	pushd linux
 	git checkout ukl-full
 	popd
@@ -58,6 +60,8 @@ run() {
 					$1/$EXP_NAME/tcp_client -c 4 -t 300 -b 1 -T 40 -m ${size} \
 					-o timers-${system}-${size}.tsv -S perf-${system}-${size}.tsv $4 $tsc_khz
 				fin=$?
+
+				sleep 10
 
 				cleanup "$2"
 			done
