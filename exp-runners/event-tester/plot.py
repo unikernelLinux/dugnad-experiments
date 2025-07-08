@@ -75,7 +75,7 @@ def gen_frame(arg):
     return df
 
 
-systems = [ 'upcall', 'ukl' ]
+systems = [ 'upcall', 'threads', 'ukl' ]
 sizes = [ '32', '64', '128', '256', '512', '1024', '2048', '4096', '8192', '16384', '32768' ]
 inputs = [ (sys, sz) for sys in systems for sz in sizes ]
 with Pool(len(inputs)) as p:
@@ -113,19 +113,21 @@ print(all.groupby(['Payload Size (bytes)', 'System']).agg(
         }).sort_values(['Payload Size (bytes)', 'System']))
 sns.boxplot(data=all, x='Payload Size (bytes)', y='Latency (usec)', hue='System', linewidth=0.4)
 plt.savefig("echo-latency.pdf")
-plt.cfl()
+plt.clf()
 
-quantiles = pd.DataFrame(columns=['Payload', 'System', 'p0', 'p10', 'p50', 'p90', 'p99', 'p100'])
+quantiles = pd.DataFrame(columns=['Payload', 'System', 'p0', 'p10', 'p50', 'p90', 'p99', 'p99.9', 'p99.99', 'p100'])
 for df in dfs:
     p0 = df['Latency (usec)'].quantile(0)
     p10 = df['Latency (usec)'].quantile(0.1)
     p50 = df['Latency (usec)'].quantile(0.5)
     p90 = df['Latency (usec)'].quantile(0.9)
     p99 = df['Latency (usec)'].quantile(0.99)
+    p999 = df['Latency (usec)'].quantile(0.999)
+    p9999 = df['Latency (usec)'].quantile(0.9999)
     p100 = df['Latency (usec)'].quantile(1.0)
     quantiles.loc[len(quantiles)] = {'Payload': df['Payload Size (bytes)'][0], 'System': df['System'][0],
                                     'p0': p0, 'p10': p10 - p0, 'p50': p50 - p10, 'p90': p90 - p50,
-                                    'p99': p99 - p90, 'p100': p100 - p99}
+                                    'p99': p99 - p90, 'p99.9': p999 - p99, 'p99.99': p9999 - p999, 'p100': p100 - p9999}
 quantiles.sort_values(by=['Payload', 'System'], inplace=True)
 quantiles.set_index(['Payload', 'System'], inplace=True)
 quantiles.plot(kind='bar', stacked=True, width=0.95, log=True)
