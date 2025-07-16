@@ -98,7 +98,7 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 
-	fprintf(out, "{\"tsc_khz\": %lu, \"transaction_latencies\": [");
+	fprintf(out, "{\"tsc_khz\": %lu, \"transaction_latencies\": [", tsc_khz);
 	for (uint64_t w = 0; w < threads; w++) {
 		for (uint64_t c = 0; c < clients; c++) {
 			for (uint64_t iter = 0; iter < transactions; iter++) {
