@@ -1,12 +1,7 @@
 #!/bin/bash
 
 init() {
-	if [[ -z $1 ]] || [ ! -f $1 ]; then
-		echo "Missing path to openstack.rc file"
-		exit 1
-	fi
-
-	source $1
+	/bin/true
 }
 
 boot() {
@@ -46,7 +41,7 @@ boot() {
 		exit 1
 	fi
 
-	ret=`openstack esi node network list --node $1 -f value`
+	ret=`openstack --os-cloud esi esi node network list --node $1 -f value`
 	if [ "$?" -ne "0" ]; then
 		echo "Failed to look up node $1 with openstack"
 		exit 1
@@ -70,21 +65,21 @@ boot() {
 	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC $8 $9" >> $2/pxelinux.cfg/$CFG
 
 	# Enable console, setup a token, and reboot it
-	openstack esi console auth token delete $1
-	openstack baremetal node console disable $1
-	openstack baremetal node console enable $1
+	openstack --os-cloud esi esi console auth token delete $1
+	openstack --os-cloud esi baremetal node console disable $1
+	openstack --os-cloud esi baremetal node console enable $1
 	# Parse Console options for boot target
-	console=`openstack esi console auth token create $1 -f json | jq -r '.access_url'`
+	console=`openstack --os-cloud esi esi console auth token create $1 -f json | jq -r '.access_url'`
 	# Occasionally, openstack loses its mind and returns an empty console config for nodes, keep trying until we
 	# get one that works.
 	while [ "$console" == "null" ] ; do
-		openstack baremetal node console disable $1
-		openstack baremetal node console enable $1
-		openstack esi console auth token delete $1
-		console=`openstack esi console auth token create $1 -f json | jq -r '.access_url'`
+		openstack --os-cloud esi baremetal node console disable $1
+		openstack --os-cloud esi baremetal node console enable $1
+		openstack --os-cloud esi esi console auth token delete $1
+		console=`openstack --os-cloud esi esi console auth token create $1 -f json | jq -r '.access_url'`
 	done
 	# Reboot and wait for console text to show the machine as ready
-	openstack baremetal node reboot $1
+	openstack --os-cloud esi baremetal node reboot $1
 	# Setup a FIFO to send commands to socat (we have to stop it by sending \~. twice)
 	rm -f boot.log out out_pid
 	mkfifo out
@@ -106,7 +101,7 @@ cleanup() {
 	kill -9 $(cat out_pid)
 	rm out_pid
 	rm out
-	openstack esi console auth token delete $1
+	openstack --os-cloud esi esi console auth token delete $1
 }
 
 which openstack > /dev/null 2>&1

@@ -103,6 +103,10 @@ int main(int argc, char **argv)
 		for (uint64_t c = 0; c < clients; c++) {
 			for (uint64_t iter = 0; iter < transactions; iter++) {
 				transaction = &(*t)[w][c][iter];
+				if (transaction->start >= transaction->end) {
+					fprintf(stderr, "Start time >= end time, we are probably missing events.\n");
+					continue;
+				}
 				fprintf(out, "%lu", transaction->end - transaction->start);
 				if (iter < transactions - 1)
 					fprintf(out, ", ");
