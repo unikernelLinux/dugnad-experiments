@@ -5,33 +5,28 @@ EXP_NAME="event-stress"
 build() {
 	pushd $1
 
-	rm -f vmlinuz-epoll vmlinuz-upcall vmlinuz-threads
-
-	pushd linux
-	git checkout ukl-full
-	popd
+	rm -f vmlinuz
+	rm -f upcall-initrd.cpio.xz epoll-initrd.cpio.xz threads-initrd.cpio.xz iouring-initrd.cpio.xz
 
 	autoreconf -i
-	./configure --with-program=event-tester
+	./configure --with-program=event-tester --with-event-system=epoll
 	make min-clean
 	make -j`nproc`
-	mv vmlinuz vmlinuz-epoll
+	mv upcall-initrd.cpio.xz epoll-initrd.cpio.xz
 
-	autoreconf -i
 	./configure --with-program=event-tester --with-event-system=threads
 	make min-clean
 	make -j`nproc`
-	mv vmlinuz vmlinuz-threads
+	mv upcall-initrd.cpio.xz threads-initrd.cpio.xz
 
-	pushd linux
-	git checkout event-api
-	popd
+	./configure --with-program=event-tester --with-event-system=iouring
+	make min-clean
+	make -j`nproc`
+	mv upcall-initrd.cpio.xz iouring-initrd.cpio.xz
 
-	autoreconf -i
 	./configure --with-program=event-tester --enable-libupcall --with-event-system=upcall
 	make min-clean
 	make -j`nproc`
-	mv vmlinuz vmlinuz-upcall
 
 	popd
 
@@ -62,7 +57,7 @@ run() {
 	tsc_khz=$(bc <<< "$tsc_mhz * 1000" | cut -f1 -d '.')
 	wait_list=""
 
-	for system in "threads" "upcall" "epoll"
+	for system in "upcall" "epoll" "iouring" "threads"
 	do
 		for size in "32" "64" "128" "256" "512" "1024" "2048" "4096" "8192" "16384" "32768"
 		do
@@ -74,7 +69,7 @@ run() {
 					while [ "$fin" != "0" ]
 					do
 						LOG=$EXP_NAME-$system
-						boot "$2" "$3" "$1/vmlinuz-$system" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0" " \"-m ${size}\" " "1" '!! Server is ready. !!'
+						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.xz" "$EXP_NAME" "$4" "sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0" " \"-m ${size}\" " "1" '!! Server is ready. !!'
 
 						# Wait for any backgrounded uploads to finish as the network traffic could interfere with the results.
 						# On our first run this is a noop.
@@ -106,17 +101,20 @@ run() {
 			done
 		done
 	done
+	if [ "$wait_list" != "" ]; then
+		wait $wait_list
+		wait_list=""
+	fi
+	rm -f timers-*.tsv
 	popd
 }
 
 plot() {
 	script=`realpath ./exp-runners/event-stress/plot.py`
+	perf=`realpath ./exp-runners/event-stress/perf.py`
         pushd experiments/$EXP_NAME
-	for size in "32" "64" "128" "256" "512" "1024" "2048" "4096" "8192" "16384" "32768"
-	do
-		$script $size &
-	done
-	wait
+	echo "32 64 128 256 516 1024 2048 4096 8192 16384 32768" | xargs --max-procs=9 -n 1 $script
+	$perf
         popd
 
 }
