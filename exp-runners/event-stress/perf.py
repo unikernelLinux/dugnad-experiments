@@ -18,8 +18,6 @@ def get_stats(exp_tuple):
         with open(f"perf-{system}-{threads}-{size}-{run}.tsv") as tsv:
             df = pd.read_csv(tsv, header=0, sep='\t')
         for idx,row in df.iterrows():
-            #if row['ACCEPT_COUNT'] == 0 and row['CONNECTION_COUNT'] == 0:
-                #continue
             instructions += row['INSTRUCTIONS']
             cycles += row['CYCLES']
             misses += row['CACHE_MISSES']
