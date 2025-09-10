@@ -108,7 +108,7 @@ int main(int argc, char **argv)
 					continue;
 				}
 				fprintf(out, "%lu", transaction->end - transaction->start);
-				if (iter < transactions - 1)
+				if (iter < transactions - 1 || c < clients - 1 || w < threads - 1)
 					fprintf(out, ", ");
 			}
 		}

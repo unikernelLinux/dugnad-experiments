@@ -32,6 +32,7 @@ build() {
 
 	# Build the data preprocessing tool we need to handle the huge TSV files this will generate
 	pushd exp-runners/$EXP_NAME
+	rm -f result_preprocessor
 	gcc -g -o result_preprocessor -Wall -Werror result_preprocessor.c
 	popd
 }
