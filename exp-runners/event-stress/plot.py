@@ -34,7 +34,7 @@ if __name__ == '__main__':
         dfs = p.map(load_data, inputs)
 
     df = pd.concat(dfs).reset_index()
-    sns.lineplot(data=df, x='Client Threads', y='Latency in usec', hue='System')
+    sns.lineplot(data=df, x='Client Threads', y='Latency in usec', hue='System', errorbar='pi', err_style='band')
     plt.savefig(f"mean-latency-{sz}.pdf")
     plt.clf()
 
