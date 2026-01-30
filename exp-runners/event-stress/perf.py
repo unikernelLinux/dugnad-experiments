@@ -32,7 +32,7 @@ def plot_column(df, size, col):
 dfs = {}
 for size in [ 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768 ]:
     rows = []
-    for system in  ['upcall', 'threads', 'epoll', 'iouring' ]:
+    for system in  ['upcall', 'epoll', 'iouring' ]:
         for threads in [ 1, 10, 20, 30, 40, 50, 60, 70 ]:
             (inst, cycles, misses, i_misses) = get_stats((system, threads, size))
             rows.append({'Size':size, 'System': system, 'Thread Count': threads,

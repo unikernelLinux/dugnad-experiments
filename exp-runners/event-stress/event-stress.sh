@@ -6,18 +6,13 @@ build() {
 	pushd $1
 
 	rm -f vmlinuz
-	rm -f upcall-initrd.cpio.xz epoll-initrd.cpio.xz threads-initrd.cpio.xz iouring-initrd.cpio.xz
+	rm -f upcall-initrd.cpio.xz epoll-initrd.cpio.xz iouring-initrd.cpio.xz
 
 	autoreconf -i
 	./configure --with-program=event-tester --with-event-system=epoll
 	make min-clean
 	make -j`nproc`
 	mv upcall-initrd.cpio.xz epoll-initrd.cpio.xz
-
-	./configure --with-program=event-tester --with-event-system=threads
-	make min-clean
-	make -j`nproc`
-	mv upcall-initrd.cpio.xz threads-initrd.cpio.xz
 
 	./configure --with-program=event-tester --with-event-system=iouring
 	make min-clean
@@ -58,7 +53,7 @@ run() {
 	tsc_khz=$(bc <<< "$tsc_mhz * 1000" | cut -f1 -d '.')
 	wait_list=""
 
-	for system in "upcall" "epoll" "iouring" "threads"
+	for system in "upcall" "epoll" "iouring"
 	do
 		for size in "32" "64" "128" "256" "512" "1024" "2048" "4096" "8192" "16384" "32768"
 		do
@@ -83,7 +78,7 @@ run() {
 
 						# Run the benchmark
 						timeout -k 770s 760s \
-							$1/event-tester/tcp_client -c 2 -t 100000 -b 100000 -T ${threads} -m ${size} \
+							$1/event-tester/tcp_client -c 4 -t 100000 -b 100000 -T ${threads} -m ${size} \
 							-o timers-${system}-${threads}-${size}-${iter}.tsv -S perf-${system}-${threads}-${size}-${iter}.tsv $4 $tsc_khz
 						fin=$?
 

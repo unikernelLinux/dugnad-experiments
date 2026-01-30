@@ -26,7 +26,7 @@ def load_data(arg):
 
 if __name__ == '__main__':
     sz = sys.argv[1]
-    systems = [ 'upcall', 'threads', 'epoll', 'iouring' ]
+    systems = [ 'upcall', 'epoll', 'iouring' ]
     threads = [ '1', '10', '20', '30', '40', '50', '60', '70' ]
     inputs = [ (sys, th, sz) for sys in systems for th in threads ]
 
