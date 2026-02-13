@@ -47,7 +47,6 @@ boot() {
 		exit 1
 	fi
 	MAC=`echo $ret | awk '{ print $2 }'`
-	CFG=01-`echo $MAC | sed 's/:/-/g'`
 
 	# Setup the tftp config
 	unlink $2/ukl/$5 || true
@@ -55,6 +54,7 @@ boot() {
 	cp $3 $2/ukl/$5
 	cp $4 $2/ukl/$5.cpio.xz
 
+	CFG=01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/pxelinux.cfg/$CFG || true
 	echo "default menu.c32" > $2/pxelinux.cfg/$CFG
 	echo "prompt 0" >> $2/pxelinux.cfg/$CFG
@@ -63,6 +63,13 @@ boot() {
 	echo "menu default" >> $2/pxelinux.cfg/$CFG
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
 	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC $8 $9" >> $2/pxelinux.cfg/$CFG
+
+	CFG=grub.cfg-01-`echo $MAC | sed 's/:/-/g'`
+	unlink $2/$CFG || true
+	echo "menuentry '${5}' {" > $2/$CFG
+	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC $8 $9" >> $2/$CFG
+	echo "    initrd	ukl/$5.cpio.xz" >> $2/$CFG
+	echo "}"  >> $2/$CFG
 
 	# Enable console, setup a token, and reboot it
 	openstack --os-cloud esi esi console auth token delete $1
