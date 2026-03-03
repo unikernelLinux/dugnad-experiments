@@ -6,7 +6,7 @@ init() {
 
 boot() {
 	# Finds the MAC address for the requested node and sets up TFTP to boot
-	# the specified experiment. Waits for the node to have "UKL BOOTED" show
+	# the specified experiment. Waits for the node to have "UPCALL BOOTED" show
 	# up in the console before returning.
 	if [[ -z $1 ]] ; then
 		echo "Missing node name as first parameter"
@@ -95,7 +95,7 @@ boot() {
 	cat out | websocat -b $console > boot.log &
 
 	if [ -z "${10}" ] ; then
-		timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UKL BOOTED"'
+		timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UPCALL BOOTED"'
 		sleep 5
 	else
 		timeout -k 600 450 bash -c "( tail -F boot.log & ) | grep -q \"${10}\""

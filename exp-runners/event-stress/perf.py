@@ -1,3 +1,5 @@
+#!/usr/bin/python3
+
 import seaborn as sns
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -6,8 +8,10 @@ import sys
 from multiprocessing import Pool
 import json
 
+CLIENTS = [ 1, 2, 3, 4, 8, 16, 32, 64, 128, 256 ]
+
 def get_stats(exp_tuple):
-    (system, threads, size) = exp_tuple
+    (system, clients, size) = exp_tuple
     runs = [ 1, 2, 3, 4, 5 ]
 
     instructions = 0
@@ -15,7 +19,7 @@ def get_stats(exp_tuple):
     misses = 0
     i_misses = 0
     for run in runs:
-        with open(f"perf-{system}-{threads}-{size}-{run}.tsv") as tsv:
+        with open(f"perf-{system}-{clients}-{size}-{run}.tsv") as tsv:
             df = pd.read_csv(tsv, header=0, sep='\t')
         for idx,row in df.iterrows():
             instructions += row['INSTRUCTIONS']
@@ -25,25 +29,26 @@ def get_stats(exp_tuple):
     return (instructions, cycles, misses, i_misses)
 
 def plot_column(df, size, col):
-    sns.lineplot(data=df, x='Thread Count', y=col, hue='System')
+    sns.lineplot(data=df, x='Clients', y=col, hue='System')
+    plt.gca().set_xticks(CLIENTS)
     plt.savefig(f'{col}-{size}.pdf')
     plt.clf()
 
 dfs = {}
-for size in [ 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768 ]:
+for size in [ 32, 1024, 2048, 4096, 32768 ]:
     rows = []
     for system in  ['upcall', 'epoll', 'iouring' ]:
-        for threads in [ 1, 10, 20, 30, 40, 50, 60, 70 ]:
-            (inst, cycles, misses, i_misses) = get_stats((system, threads, size))
-            rows.append({'Size':size, 'System': system, 'Thread Count': threads,
-                         'Instructions per Transaction': inst / (threads * 200000),
-                         'Cycles per Transaction': cycles / (threads * 200000),
+        for clients in CLIENTS:
+            (inst, cycles, misses, i_misses) = get_stats((system, clients, size))
+            rows.append({'Size':size, 'System': system, 'Clients': clients,
+                         'Instructions per Transaction': inst / (clients * 100000),
+                         'Cycles per Transaction': cycles / (clients * 100000),
                          'Instructions per Cycle': inst/cycles,
-                         'Cache Misses per Transaction': misses / (threads * 200000),
-                         'ICache Misses per Transaction': i_misses / (threads * 200000)})
+                         'Cache Misses per Transaction': misses / (clients * 100000),
+                         'ICache Misses per Transaction': i_misses / (clients * 100000)})
     dfs[size] = pd.DataFrame(rows)
 
-for size in [ 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768 ]:
+for size in [ 32, 1024, 2048, 4096, 32768 ]:
     for col in ['Instructions per Transaction', 'Cycles per Transaction', 'Instructions per Cycle',
                 'Cache Misses per Transaction', 'ICache Misses per Transaction']:
         plot_column(dfs[size], size, col)
