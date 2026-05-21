@@ -9,6 +9,7 @@ from multiprocessing import Pool
 import json
 
 CLIENTS = [ 1, 2, 3, 4, 8, 16, 32, 64, 128, 256 ]
+SIZES = [ 32, 1024, 2048, 4096, 32768 ]
 
 def get_stats(exp_tuple):
     (system, clients, size) = exp_tuple
@@ -29,13 +30,18 @@ def get_stats(exp_tuple):
     return (instructions, cycles, misses, i_misses)
 
 def plot_column(df, size, col):
-    sns.lineplot(data=df, x='Clients', y=col, hue='System')
-    plt.gca().set_xticks(CLIENTS)
+    client_to_pos = {c: i for i, c in enumerate(CLIENTS)}
+    df_plot = df.copy()
+    df_plot['Clients'] = df_plot['Clients'].map(client_to_pos)
+    ax = sns.lineplot(data=df_plot, x='Clients', y=col, hue='System')
+    ax.set_xticks(range(len(CLIENTS)))
+    ax.set_xticklabels(CLIENTS)
+    ax.set_xlabel('Clients')
     plt.savefig(f'{col}-{size}.pdf')
     plt.clf()
 
 dfs = {}
-for size in [ 32, 1024, 2048, 4096, 32768 ]:
+for size in SIZES:
     rows = []
     for system in  ['upcall', 'epoll', 'iouring' ]:
         for clients in CLIENTS:
@@ -48,7 +54,7 @@ for size in [ 32, 1024, 2048, 4096, 32768 ]:
                          'ICache Misses per Transaction': i_misses / (clients * 100000)})
     dfs[size] = pd.DataFrame(rows)
 
-for size in [ 32, 1024, 2048, 4096, 32768 ]:
+for size in SIZES:
     for col in ['Instructions per Transaction', 'Cycles per Transaction', 'Instructions per Cycle',
                 'Cache Misses per Transaction', 'ICache Misses per Transaction']:
         plot_column(dfs[size], size, col)

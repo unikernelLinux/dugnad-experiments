@@ -47,11 +47,11 @@ int main(int argc, char **argv)
 
 	struct transaction (*t)[threads][clients][transactions];
 	t = malloc(sizeof(*t));
-	memset(*t, 0, sizeof(*t));
 	if (!t) {
 		perror("malloc()");
 		exit(-1);
 	}
+	memset(*t, 0, sizeof(*t));
 
 	tsv = fopen(argv[1], "r");
 	if (!tsv) {
@@ -99,6 +99,7 @@ int main(int argc, char **argv)
 	}
 
 	fprintf(out, "{\"tsc_khz\": %lu, \"transaction_latencies\": [", tsc_khz);
+	int printed_any = 0;
 	for (uint64_t w = 0; w < threads; w++) {
 		for (uint64_t c = 0; c < clients; c++) {
 			for (uint64_t iter = 0; iter < transactions; iter++) {
@@ -107,9 +108,10 @@ int main(int argc, char **argv)
 					fprintf(stderr, "Start time >= end time, we are probably missing events.\n");
 					continue;
 				}
-				fprintf(out, "%lu", transaction->end - transaction->start);
-				if (iter < transactions - 1 || c < clients - 1 || w < threads - 1)
+				if (printed_any)
 					fprintf(out, ", ");
+				fprintf(out, "%lu", transaction->end - transaction->start);
+				printed_any = 1;
 			}
 		}
 	}

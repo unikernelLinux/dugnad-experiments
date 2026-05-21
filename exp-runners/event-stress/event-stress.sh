@@ -13,20 +13,23 @@ build() {
 	./configure --with-program=event-tester --with-event-system=epoll
 	make init-clean
 	make app-clean
-	make -j`nproc`
+	make -j`nproc` vmlinuz
+	make -j`nproc` initrd/perf
+	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz epoll-initrd.cpio.gz
 
 	./configure --with-program=event-tester --with-event-system=iouring
 	make init-clean
 	make app-clean
-	make -j`nproc`
-	make -j`nproc`
+	make -j`nproc` initrd/perf
+	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz iouring-initrd.cpio.gz
 
 	./configure --with-program=event-tester --enable-libupcall --with-event-system=upcall
 	make init-clean
 	make app-clean
-	make -j`nproc`
+	make -j`nproc` initrd/perf
+	make upcall-initrd.cpio.gz
 
 	popd
 
@@ -61,7 +64,7 @@ run() {
 					while [ "$fin" != "0" ]
 					do
 						LOG=$EXP_NAME-$system
-						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0" " \"-m ${size}\" " "1" '!! Server is ready. !!'
+						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0" "'-m ${size}'" "1" '!! Server is ready. !!'
 
 						# Wait for any backgrounded processes
 						# On our first run this is a noop.
@@ -96,7 +99,7 @@ run() {
 					while [ "$fin" != "0" ]
 					do
 						LOG=$EXP_NAME-$system
-						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0" " \"-m ${size}\" " "1" '!! Server is ready. !!'
+						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0" "'-m ${size}'" "1" '!! Server is ready. !!'
 
 						# Wait for any backgrounded processes
 						# On our first run this is a noop.
@@ -109,7 +112,7 @@ run() {
 						clients=$((4*${threads}))
 
 						# Run the benchmark
-						timeout -k 770s 760s \
+						timeout -k 970s 960s \
 							$1/event-tester/tcp_client -c 4 -t 100000 -b 100000 -T ${threads} -m ${size} \
 							-o timers-${system}-${clients}-${size}-${iter}.tsv -S perf-${system}-${clients}-${size}-${iter}.tsv $4 $tsc_khz
 						fin=$?
