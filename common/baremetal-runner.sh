@@ -62,12 +62,12 @@ boot() {
 	echo "label $5" >> $2/pxelinux.cfg/$CFG
 	echo "menu default" >> $2/pxelinux.cfg/$CFG
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
-	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC $8 $9" >> $2/pxelinux.cfg/$CFG
+	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC ARGS=$8 AFFINITY=$9" >> $2/pxelinux.cfg/$CFG
 
 	CFG=grub.cfg-01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/$CFG || true
 	echo "menuentry '${5}' {" > $2/$CFG
-	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- $6 $MAC $8 $9" >> $2/$CFG
+	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC ARGS=$8 AFFINITY=$9" >> $2/$CFG
 	echo "    initrd	ukl/$5.cpio.xz" >> $2/$CFG
 	echo "}"  >> $2/$CFG
 
