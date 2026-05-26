@@ -87,12 +87,19 @@ boot() {
 	done
 	# Reboot and wait for console text to show the machine as ready
 	openstack --os-cloud esi baremetal node reboot $1
-	# Setup a FIFO to send commands to socat (we have to stop it by sending \~. twice)
-	rm -f boot.log out out_pid
-	mkfifo out
-	sleep infinity > out &
-	echo $! > out_pid
-	cat out | websocat -b $console > boot.log &
+	# Create a PTY-backed console: socat allocates the PTY pair and bridges the
+	# slave (symlinked as ./console.pty) to websocat running against the WS console.
+	# The ,pty option on EXEC: ensures websocat is not line-buffered.
+	rm -f boot.log console.pty socat.pid tee.pid
+	socat PTY,link=console.pty,raw,echo=0,wait-slave \
+	      EXEC:"websocat -b '$console'",pty,raw,echo=0 &
+	echo $! > socat.pid
+	while [ ! -L console.pty ]; do sleep 0.1; done
+
+	# Tee console output to boot.log so boot detection can grep it.
+	# For interactive use (screen/minicom), kill tee.pid first to free the slave.
+	cat console.pty | tee -a boot.log > /dev/null &
+	echo $! > tee.pid
 
 	if [ -z "${10}" ] ; then
 		timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UPCALL BOOTED"'
@@ -103,11 +110,13 @@ boot() {
 }
 
 cleanup() {
-	echo "~." > out
-	echo "~." > out
-	kill -9 $(cat out_pid)
-	rm out_pid
-	rm out
+	# Send websocat's disconnect escape twice so the remote serial console closes
+	# cleanly rather than timing out.
+	printf '~.' > console.pty
+	printf '~.' > console.pty
+	kill $(cat tee.pid) 2>/dev/null
+	kill $(cat socat.pid) 2>/dev/null
+	rm -f tee.pid socat.pid console.pty
 	openstack --os-cloud esi esi console auth token delete $1
 }
 
