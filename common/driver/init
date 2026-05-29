@@ -1,0 +1,75 @@
+#!/bin/bash
+set -x
+export HOME=/root
+export LOGNAME=root
+export TERM=vt100
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin
+export ENV="HOME=$HOME LOGNAME=$LOGNAME TERM=$TERM PATH=$PATH"
+
+IP=""
+MAC=""
+
+echo "$@"
+
+for var in $@; do
+	case $var in
+	IP=*)
+		IP="${var#IP=}"
+		;;
+	MAC=*)
+		MAC="${var#MAC=}"
+		;;
+	esac
+done
+
+# setup standard file system view
+mkdir -p /run
+mount -t proc /proc /proc
+mount -t sysfs /sys /sys
+
+if ! mount -t devtmpfs -o mode=0755 udev /dev; then
+	echo "W: devtmpfs not available, falling back to tmpfs for /dev"
+	[[ -e /dev/console ]] || mknod -m 0600 /dev/console c 5 1
+	[[ -e /dev/null ]]    || mknod /dev/null    c 1 3
+	[[ -e /dev/zero ]]    || mknod /dev/zero    c 1 5
+	[[ -e /dev/random ]]  || mknod /dev/random  c 1 8
+	[[ -e /dev/urandom ]] || mknod /dev/urandom c 1 9
+fi
+
+[[ -e /dev/pts ]] || mkdir /dev/pts
+mount -t devpts devpts /dev/pts
+
+ln -sf /proc/mounts /etc/mtab
+
+/usr/lib/systemd/systemd-udevd --daemon --resolve-names=never
+
+lspci -knnd ::0200 | grep "Kernel modules" | while read -r line ; do
+	entry=$(echo "${line}" | cut -d ":" -f 2)
+	modprobe ${entry}
+done
+
+sleep 2
+
+udevadm trigger
+udevadm settle
+
+if [ -n "${IP}" ]; then
+	if [ -n "${MAC}" ]; then
+		INF=`/usr/bin/ip -o link | awk -F ': ' -vIGNORECASE=1 '!/link\/ieee802\.11/ && /'"$MAC"'/ { print $2 }'`
+	else
+		INF="eth0"
+	fi
+	/usr/bin/ip address flush dev $INF
+	/usr/bin/ip address add $IP/24 brd + dev $INF
+	/usr/bin/ip link set $INF up
+fi
+
+/usr/bin/ip address
+
+/usr/sbin/dropbear -E -R -p 22
+
+sleep 5
+
+echo "DRIVER READY"
+
+/bin/bash
