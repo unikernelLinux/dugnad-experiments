@@ -62,12 +62,12 @@ boot() {
 	echo "label $5" >> $2/pxelinux.cfg/$CFG
 	echo "menu default" >> $2/pxelinux.cfg/$CFG
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
-	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC ARGS=$8 AFFINITY=$9" >> $2/pxelinux.cfg/$CFG
+	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/pxelinux.cfg/$CFG
 
 	CFG=grub.cfg-01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/$CFG || true
 	echo "menuentry '${5}' {" > $2/$CFG
-	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC ARGS=$8 AFFINITY=$9" >> $2/$CFG
+	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/$CFG
 	echo "    initrd	ukl/$5.cpio.xz" >> $2/$CFG
 	echo "}"  >> $2/$CFG
 
@@ -87,36 +87,49 @@ boot() {
 	done
 	# Reboot and wait for console text to show the machine as ready
 	openstack --os-cloud esi baremetal node reboot $1
-	# Create a PTY-backed console: socat allocates the PTY pair and bridges the
-	# slave (symlinked as ./console.pty) to websocat running against the WS console.
-	# The ,pty option on EXEC: ensures websocat is not line-buffered.
-	rm -f boot.log console.pty socat.pid tee.pid
-	socat PTY,link=console.pty,raw,echo=0,wait-slave \
-	      EXEC:"websocat -b '$console'",pty,raw,echo=0 &
-	echo $! > socat.pid
-	while [ ! -L console.pty ]; do sleep 0.1; done
+	# Add this console to yar.  A single yar instance is shared across all nodes
+	# in the experiment run so it can monitor and restart any websocat that drops.
+	# -x causes yar to exit once all commands have been removed via the monitor.
+	# -s '~.' makes yar send the websocat disconnect escape before stopping a command.
+	rm -f boot-$1.log console-$1 tee-$1.pid
+	if [ -f yar.pid ] && kill -0 $(cat yar.pid) 2>/dev/null; then
+		# Remove any stale entry for this node before adding the fresh one.
+		echo "del console-$1" > $(cat yar.pid).mon
+		sleep 0.3
+		echo "add console-$1,,,0.1,websocat -b '$console'" > $(cat yar.pid).mon
+	else
+		rm -f yar.pid
+		yar -x -s '~.' "console-$1,,,0.1,websocat -b '$console'" &
+		echo $! > yar.pid
+	fi
+	while [ ! -L console-$1 ]; do sleep 0.1; done
 
-	# Tee console output to boot.log so boot detection can grep it.
-	# For interactive use (screen/minicom), kill tee.pid first to free the slave.
-	cat console.pty | tee -a boot.log > /dev/null &
-	echo $! > tee.pid
+	# Tee console output to boot log so boot detection and command monitoring
+	# can grep it. For interactive use, kill tee-$1.pid first to free the slave.
+	cat console-$1 | tee -a boot-$1.log > /dev/null &
+	echo $! > tee-$1.pid
 
-	if [ -z "${10}" ] ; then
-		timeout -k 600 450 bash -c '( tail -F boot.log & ) | grep -q "UPCALL BOOTED"'
+	if [ -z "${9}" ] ; then
+		timeout -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'UPCALL BOOTED'"
 		sleep 5
 	else
-		timeout -k 600 450 bash -c "( tail -F boot.log & ) | grep -q \"${10}\""
+		timeout -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${9}\""
 	fi
 }
 
 cleanup() {
-	# Send websocat's disconnect escape twice so the remote serial console closes
-	# cleanly rather than timing out.
-	printf '~.' > console.pty
-	printf '~.' > console.pty
-	kill $(cat tee.pid) 2>/dev/null
-	kill $(cat socat.pid) 2>/dev/null
-	rm -f tee.pid socat.pid console.pty
+	kill $(cat tee-$1.pid) 2>/dev/null
+	rm -f tee-$1.pid boot-$1.log
+
+	# Remove from yar; yar sends '~.' before stopping websocat (-s flag), then
+	# closes the PTY.  When the last console is removed yar exits (-x flag).
+	[ -f yar.pid ] && echo "del console-$1" > $(cat yar.pid).mon
+	sleep 0.2
+	rm -f console-$1
+
+	# Clean up the shared yar pid file once yar has exited.
+	[ -f yar.pid ] && ! kill -0 $(cat yar.pid) 2>/dev/null && rm -f yar.pid
+
 	openstack --os-cloud esi esi console auth token delete $1
 }
 

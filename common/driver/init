@@ -62,6 +62,9 @@ if [ -n "${IP}" ]; then
 	/usr/bin/ip address flush dev $INF
 	/usr/bin/ip address add $IP/24 brd + dev $INF
 	/usr/bin/ip link set $INF up
+	# Add a default route and a nameserver so mutilate's evdns can initialize.
+	/usr/bin/ip route add default via ${IP%.*}.1 dev $INF 2>/dev/null || true
+	echo "nameserver ${IP%.*}.1" > /etc/resolv.conf
 fi
 
 /usr/bin/ip address

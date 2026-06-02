@@ -13,19 +13,18 @@ KEYSIZE="uniform:16:64"
 VALUESIZE="uniform:64:1024"
 BENCH_TIME=60
 
-# Sweep total server connections to expose head-of-line blocking.
-# Each value must be a multiple of CLIENT_THREADS.
 ITERS="1 2 3 4 5"
+
+# Where common/driver/build.sh places its output (relative to repo root).
+DRIVER_BUILD="build/driver"
 
 build() {
 	local base=$1
 
-	# ----------------------------------------------------------------
-	# Kernel: configure with the memcached readiness wrapper as trigger.
+	# Build UKL kernels
 	pushd $base
 	autoreconf -i
 	./configure \
-		--with-app-trigger=/usr/bin/memcached \
 		--with-program=memcached
 	make clean
 	make -j`nproc` vmlinuz
@@ -36,7 +35,6 @@ build() {
 	./configure \
 		--with-program=memcached \
 		--enable-libupcall \
-		--with-app-trigger=/usr/bin/memcached \
 		--with-upcalls
 	make init-clean
 	make app-clean
@@ -44,7 +42,7 @@ build() {
 	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
 	popd
 
-	# Mutilate load generator (runs on this machine, not the server).
+	# Build mutilate — the binary is picked up by the driver initramfs build below.
 	pushd exp-runners/$EXP_NAME
 	if [ ! -d mutilate ]; then
 		git clone https://github.com/unikernelLinux/mutilate.git
@@ -53,92 +51,152 @@ build() {
 	scons
 	popd
 	popd
+
+	# Stage client binaries for the driver initramfs, then build it.
+	mkdir -p $DRIVER_BUILD/app
+	cp exp-runners/$EXP_NAME/mutilate/mutilate $DRIVER_BUILD/app/
+	common/driver/build.sh $DRIVER_BUILD
+}
+
+# _pty_send console log cmd marker [timeout]
+#
+# Writes cmd to the PTY at console (appending a completion echo), then waits
+# up to timeout seconds for "marker_0" to appear in log (exit code 0 means
+# the remote command succeeded).  Returns non-zero on timeout or failure.
+_pty_send() {
+	local console=$1 log=$2 cmd=$3 marker=$4 timeout=${5:-120}
+	printf '%s\necho %s_$?\n' "$cmd" "$marker" > "$console"
+	timeout "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
 }
 
 run() {
 	local base=$1
-	local node=$2
+	local node_target=$2
 	local tftp=$3
-	local server_ip=$4
+	local target_ip=$4
+	local node_driver=$5
+	local driver_ip=$6
 
-	# Query actual hardware properties of the baremetal node so we pass
-	# correct thread and memory parameters to memcached.
+	# Query actual hardware properties of the target node.
 	local node_json
-	node_json=$(openstack --os-cloud esi baremetal node show "$node" -f json)
+	node_json=$(openstack --os-cloud esi baremetal node show "$node_target" -f json)
 	local server_threads
 	server_threads=$(echo "$node_json" | jq -r '.properties.cpus')
+	server_threads=$(( server_threads / 2 ))
 	local node_mem_mb
 	node_mem_mb=$(echo "$node_json" | jq -r '.properties.memory_mb')
-	# Give memcached 80% of system memory; the remainder covers the kernel
-	# and initrd overhead while no other workloads are running.
 	local server_mem=$(( node_mem_mb * 80 / 100 ))
 
-	echo "Node $node: ${server_threads} CPUs, ${node_mem_mb} MB RAM -> memcached -t ${server_threads} -m ${server_mem}"
+	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
+	     "-> memcached -t ${server_threads} -m ${server_mem}"
+
+	local driver_kernel driver_initrd
+	driver_kernel=$(realpath $DRIVER_BUILD/driver-vmlinuz)
+	driver_initrd=$(realpath $DRIVER_BUILD/driver-initrd.cpio.xz)
+
+	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0"
+	local driver_kargs="bnx2x.num_queues=20 sfc.rss_cpus=20"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
 
-	local mutilate=`realpath ../../exp-runners/$EXP_NAME/mutilate/mutilate`
-	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0"
+	# Boot the driver in the background so it can come up in parallel with
+	# the first target boot.  We wait for it only before the first mutilate run.
+	boot "$node_driver" "$tftp" "$driver_kernel" "$driver_initrd" \
+		"${EXP_NAME}-driver" "$driver_ip" "$driver_kargs" "" "DRIVER READY" &
+	local driver_boot_pid=$!
+
+	# Wait until the driver boot has created the shared yar instance before the
+	# target boot loop starts, so both consoles end up in the same yar process.
+	until [ -f yar.pid ] && kill -0 $(cat yar.pid) 2>/dev/null; do sleep 0.5; done
+
+	local driver_console="console-$node_driver"
+	local driver_log="boot-$node_driver.log"
+	local target_console="console-$node_target"
+	local target_log="boot-$node_target.log"
 
 	for system in "upcall" "baseline"; do
 		local initrd="$base/memcached-${system}-initrd.cpio.gz"
 		if [ "$system" == "baseline" ]; then
-			local mc_args="'-u root -t 20 -m ${server_mem}'"
+			local mc_args="-u root -t ${server_threads} -m ${server_mem}"
 		else
-			local mc_args="'-u root -m ${server_mem}'"
+			local mc_args="-u root -m ${server_mem}"
 		fi
+
 		for iter in $ITERS; do
 			local fin=1
 			while [ "$fin" != "0" ]; do
-			boot "$node" "$tftp" "$base/vmlinuz" "$initrd" \
-					"$EXP_NAME" "$server_ip" "$kargs" "$mc_args" \
-					"1" '!! MEMCACHED READY !!'
+				boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+					"$EXP_NAME" "$target_ip" "$kargs" "1"
 
-			# Populate the keyspace before measuring.
-				$mutilate -s $server_ip \
-					-T 1 -c 1 \
-					--keysize=$KEYSIZE --valuesize=$VALUESIZE \
-					-r $KEYSPACE \
-					--loadonly
-				load_ret=$?
+				# Start memcached on the target via PTY.
+				_pty_send "$target_console" "$target_log" \
+					"memcached $mc_args &" \
+					"MC_${system}_${iter}" \
+					30
+				local mc_ret=$?
 
-				if [ "$load_ret" -eq "0" ]; then
-					timeout -k 150s 140s \
-						$mutilate -s $server_ip \
-						-T 32 -c 16 \
-						-u $UPDATE_FRAC \
-						--keysize=$KEYSIZE --valuesize=$VALUESIZE \
-						-r $KEYSPACE \
-						--time=$BENCH_TIME \
-						-Q 100 \
-						--save=mutilate-${system}-${iter}.stats \
-						> mutilate-${system}-${iter}.out 2>&1
-					fin=$?
+				if [ "$mc_ret" -ne "0" ]; then
+					fin=$mc_ret
 				else
-					fin=$load_ret
+					# On the first iteration, ensure the driver boot has completed.
+					if [ -n "$driver_boot_pid" ]; then
+						wait "$driver_boot_pid" || true
+						driver_boot_pid=""
+					fi
+
+					local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ip}"
+
+					# Populate keyspace and benchmark from driver via SSH (SOL drops chars).
+					$ssh "mutilate -s $target_ip -T 1 -c 1 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					local load_ret=$?
+
+					if [ "$load_ret" -eq "0" ]; then
+						$ssh "mutilate -s $target_ip -T 32 -c 16 -u $UPDATE_FRAC --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 100 --save=/tmp/mutilate-${system}-${iter}.stats > /tmp/mutilate-${system}-${iter}.out 2>&1"
+						fin=$?
+					else
+						fin=$load_ret
+					fi
+				fi
+
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${driver_ip}:/tmp/mutilate-${system}-${iter}.stats" \
+						"mutilate-${system}-${iter}.stats"
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${driver_ip}:/tmp/mutilate-${system}-${iter}.out" \
+						"mutilate-${system}-${iter}.out"
+					fin=$?
 				fi
 
 				sleep 5
-				cleanup "$node"
+				cleanup "$node_target"
 			done
 		done
 	done
 
+	cleanup "$node_driver"
 	popd
 }
 
 plot() {
+	script=$(realpath exp-runners/$EXP_NAME/plot.py)
 	pushd experiments/$EXP_NAME
-	python3 `realpath exp-runners/$EXP_NAME/plot.py`
+	python3 ${script}
 	popd
 }
 
 $(return >/dev/null 2>&1)
 
 if [ "$?" -ne "0" ]; then
-	# not sourced, executed directly
 	build $1
-	run $1 $2 $3 $4
+	run $1 $2 $3 $4 $5 $6
 	plot
 fi

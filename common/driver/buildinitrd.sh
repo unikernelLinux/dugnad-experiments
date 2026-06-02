@@ -26,7 +26,7 @@ printf "Creating initramfs structure ... "
 binfiles="cat ls mkdir lspci mknod mount bash top touch awk less"
 binfiles="$binfiles umount sed sleep ln rm uname grep nproc"
 binfiles="$binfiles readlink basename chmod ps pidof pgrep pkill"
-binfiles="$binfiles cut netstat ip kmod strace"
+binfiles="$binfiles cut netstat ip kmod strace udevadm"
 
 sbinfiles="modprobe rmmod rdmsr wrmsr ethtool halt dropbear"
 
@@ -67,9 +67,12 @@ mknod -m 000 ${WDIR}/dev/pts/ptmx c 5 2
 
 install -m0755 $INITIN ${WDIR}/init
 
+# At somepoint dropbear stopped supporting scp directly and now requires access
+# to an sftp server so we have to pull in enough of openssh to make that work
 mkdir -p ${WDIR}/usr/lib/openssh/
 ldd /usr/lib/openssh/sftp-server | sed "s/\t//" | cut -d " " -f1 >> $unsorted
 copy /usr/lib/openssh/sftp-server usr/lib/openssh/
+ln -s /usr/lib/openssh/sftp-server ${WDIR}/usr/lib/sftp-server
 
 for f in $binfiles ; do
   ldd /usr/bin/$f | sed "s/\t//" | cut -d " " -f1 >> $unsorted
@@ -88,10 +91,14 @@ for f in `ls app/` ; do
   cp app/$f ${WDIR}/usr/bin/
 done
 
+# systemd-udevd lives outside the standard bin/sbin paths
+mkdir -p ${WDIR}/usr/lib/systemd
+ldd /usr/lib/systemd/systemd-udevd | sed "s/\t//" | cut -d " " -f1 >> $unsorted
+cp /usr/lib/systemd/systemd-udevd ${WDIR}/usr/lib/systemd/systemd-udevd
+
 sort $unsorted | uniq | while read library ; do
   if [[ "$library" == linux-vdso.so.1 ]] ||
-     [[ "$library" == linux-gate.so.1 ]] ||
-     [[ "$library" == libsystemd-shared* ]]; then
+     [[ "$library" == linux-gate.so.1 ]]; then
     continue
   fi
   copy $library lib
@@ -105,6 +112,11 @@ for f in $conf ; do
   cp -r /etc/$f ${WDIR}/etc/$f
 done
 
+if [ ! -d lib/modules ]; then
+  echo "ERROR: lib/modules not found — modules_install must be run before buildinitrd"
+  rm -rf ${WDIR}
+  exit 1
+fi
 mv lib/modules ${WDIR}/lib
 
 mkdir -p ${WDIR}/lib/firmware
@@ -112,7 +124,7 @@ cp -R firmware/* ${WDIR}/lib/firmware
 
 rm -f $unsorted
 
-pushd ${WDIR} && find . | cpio -o -H newc | xz -T0 > ../driver-initrd.cpio.xz && popd
+pushd ${WDIR} && find . | cpio -o -H newc | xz --check=crc32 -T0 > ../driver-initrd.cpio.xz && popd
 
 rm -rf ${WDIR}
 
