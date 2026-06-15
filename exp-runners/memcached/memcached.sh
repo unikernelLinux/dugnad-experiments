@@ -9,8 +9,8 @@ EXP_NAME="memcached"
 KEYSPACE=500000
 ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.1
-KEYSIZE="uniform:16:64"
-VALUESIZE="uniform:64:1024"
+KEYSIZE="64"
+VALUESIZE="uniform:8192"
 BENCH_TIME=60
 
 ITERS="1 2 3 4 5"
@@ -21,23 +21,39 @@ DRIVER_BUILD="build/driver"
 build() {
 	local base=$1
 
-	# Build UKL kernels
+	rm -Rf $DRIVER_BUILD
+
+	# Build images
 	pushd $base
+	rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
 	autoreconf -i
 	./configure \
 		--with-program=memcached
+	pushd memcached
+	make stamp-memcached-dir
+	pushd memcached
+	git checkout vanilla
+	autoreconf -i
+	popd
+	popd
 	make clean
-	make -j`nproc` vmlinuz
+	make -j$(nproc) vmlinuz
 	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 
 	autoreconf -i
 	./configure \
 		--with-program=memcached \
-		--enable-libupcall \
-		--with-upcalls
+		--enable-libupcall
+	pushd memcached
+	rm stamp-initrd data.tar.gz
+	pushd memcached
+	git checkout upcalls
+	autoreconf -i
+	rm -f memcached *.o
+	popd
+	popd
 	make init-clean
-	make app-clean
 	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
 	popd
@@ -92,9 +108,9 @@ run() {
 
 	local driver_kernel driver_initrd
 	driver_kernel=$(realpath $DRIVER_BUILD/driver-vmlinuz)
-	driver_initrd=$(realpath $DRIVER_BUILD/driver-initrd.cpio.xz)
+	driver_initrd=$(realpath $DRIVER_BUILD/driver-initrd.cpio.gz)
 
-	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 root=/dev/ram0"
+	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0"
 	local driver_kargs="bnx2x.num_queues=20 sfc.rss_cpus=20"
 
 	mkdir -p experiments/$EXP_NAME
@@ -148,7 +164,7 @@ run() {
 					local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ip}"
 
 					# Populate keyspace and benchmark from driver via SSH (SOL drops chars).
-					$ssh "mutilate -s $target_ip -T 1 -c 1 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then

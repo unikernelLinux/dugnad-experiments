@@ -10,11 +10,17 @@ mkdir -p $OUT
 KERNEL_BUILD=$OUT/kernel-build
 mkdir -p $KERNEL_BUILD
 pushd $LINUX_SRC
+cp ../savedconfig .config
+make oldconfig
 make -j$(nproc) bzImage modules
 cp arch/x86/boot/bzImage $OUT/driver-vmlinuz
+if [ ! -f $OUT/driver-vmlinuz ]; then
+    echo "Failed to build kernel"
+    exit 1
+fi
 
 # Install modules into OUT so buildinitrd.sh can find them at lib/modules/
-INSTALL_MOD_PATH=$OUT make modules_install
+INSTALL_MOD_PATH=$OUT make modules_install -j$(nproc)
 popd
 
 # Stage files the docker container needs at /src (= $OUT)
@@ -40,4 +46,4 @@ rmdir  $OUT/firmware 2>/dev/null || true
 
 echo "Built:"
 echo "  kernel:   $OUT/driver-vmlinuz"
-echo "  initramfs: $OUT/driver-initrd.cpio.xz"
+echo "  initramfs: $OUT/driver-initrd.cpio.gz"

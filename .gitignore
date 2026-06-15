@@ -1,5 +1,6 @@
 experiments
 exp-runners/event-stress/result_preprocessor
 exp-runners/memcached/mutilate
+exp-runners/memcached-perf/mutilate
 build
 

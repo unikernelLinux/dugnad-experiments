@@ -50,9 +50,9 @@ boot() {
 
 	# Setup the tftp config
 	unlink $2/ukl/$5 || true
-	unlink $2/ukl/$5.cpio.xz || true
+	unlink $2/ukl/$5.cpio.gz || true
 	cp $3 $2/ukl/$5
-	cp $4 $2/ukl/$5.cpio.xz
+	cp $4 $2/ukl/$5.cpio.gz
 
 	CFG=01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/pxelinux.cfg/$CFG || true
@@ -62,13 +62,13 @@ boot() {
 	echo "label $5" >> $2/pxelinux.cfg/$CFG
 	echo "menu default" >> $2/pxelinux.cfg/$CFG
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
-	echo "append initrd=ukl/$5.cpio.xz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/pxelinux.cfg/$CFG
+	echo "append initrd=ukl/$5.cpio.gz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/pxelinux.cfg/$CFG
 
 	CFG=grub.cfg-01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/$CFG || true
 	echo "menuentry '${5}' {" > $2/$CFG
 	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/$CFG
-	echo "    initrd	ukl/$5.cpio.xz" >> $2/$CFG
+	echo "    initrd	ukl/$5.cpio.gz" >> $2/$CFG
 	echo "}"  >> $2/$CFG
 
 	# Enable console, setup a token, and reboot it

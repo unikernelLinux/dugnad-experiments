@@ -96,8 +96,11 @@ mkdir -p ${WDIR}/usr/lib/systemd
 ldd /usr/lib/systemd/systemd-udevd | sed "s/\t//" | cut -d " " -f1 >> $unsorted
 cp /usr/lib/systemd/systemd-udevd ${WDIR}/usr/lib/systemd/systemd-udevd
 
+cp /usr/lib/x86_64-linux-gnu/systemd/libsystemd-shared* ${WDIR}/usr/lib/
+
 sort $unsorted | uniq | while read library ; do
   if [[ "$library" == linux-vdso.so.1 ]] ||
+     [[ "$library" == libsystemd-shared* ]] ||
      [[ "$library" == linux-gate.so.1 ]]; then
     continue
   fi
@@ -124,7 +127,7 @@ cp -R firmware/* ${WDIR}/lib/firmware
 
 rm -f $unsorted
 
-pushd ${WDIR} && find . | cpio -o -H newc | xz --check=crc32 -T0 > ../driver-initrd.cpio.xz && popd
+pushd ${WDIR} && find . | cpio -o -H newc | gzip -9 > ../driver-initrd.cpio.gz && popd
 
 rm -rf ${WDIR}
 
