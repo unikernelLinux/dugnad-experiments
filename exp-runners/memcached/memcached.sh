@@ -8,10 +8,10 @@ EXP_NAME="memcached"
 #   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
 KEYSPACE=500000
 ZIPFIAN_THETA=0.99
-UPDATE_FRAC=0.1
+UPDATE_FRAC=0.2
 KEYSIZE="64"
 VALUESIZE="uniform:8192"
-BENCH_TIME=60
+BENCH_TIME=180
 
 ITERS="1 2 3 4 5"
 
