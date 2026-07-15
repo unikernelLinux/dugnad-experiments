@@ -110,8 +110,8 @@ run() {
 	driver_kernel=$(realpath $DRIVER_BUILD/driver-vmlinuz)
 	driver_initrd=$(realpath $DRIVER_BUILD/driver-initrd.cpio.gz)
 
-	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0"
-	local driver_kargs="bnx2x.num_queues=20 sfc.rss_cpus=20"
+	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384"
+	local driver_kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
@@ -168,7 +168,7 @@ run() {
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$ssh "mutilate -s $target_ip -T 32 -c 16 -u $UPDATE_FRAC --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 100 --save=/tmp/mutilate-${system}-${iter}.stats > /tmp/mutilate-${system}-${iter}.out 2>&1"
+						$ssh "mutilate -s $target_ip -T 64 -c 16 -u $UPDATE_FRAC --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 100 --save=/tmp/mutilate-${system}-${iter}.stats > /tmp/mutilate-${system}-${iter}.out 2>&1"
 						fin=$?
 					else
 						fin=$load_ret
