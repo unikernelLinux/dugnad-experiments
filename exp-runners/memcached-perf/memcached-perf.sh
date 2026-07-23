@@ -9,12 +9,22 @@ EXP_NAME="memcached-perf"
 KEYSPACE=500000
 ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.1
-KEYSIZE="64"
+KEYSIZE="fixed:64"
 VALUESIZE="uniform:4096"
 BENCH_TIME=60
 
+# Mutilate cluster driving load against the target: node-drivers/driver-ips
+# are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
+# mutilate master; the rest run as persistent agents (mutilate -A), attached
+# via -a so load is generated from multiple machines at once.
+DRIVER_THREADS=20
+DRIVER_CONNS=8
+
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/driver"
+
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0"
+DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20"
 
 build() {
 	local base=$1
@@ -87,6 +97,32 @@ build() {
 	cp $base/linux/vmlinux build/vmlinux
 }
 
+# driver_boot_args / target_boot_args
+#
+# Called by run-one.sh, after build() has finished, to get this experiment's
+# boot() arguments for its generic replace-on-failure initial provisioning
+# boot of every driver slot and the target. Set as globals (rather than
+# echoed) since kargs contains spaces and would not survive a
+# read/word-split round trip.
+driver_boot_args() {
+	DRIVER_BOOT_KERNEL=$(realpath $DRIVER_BUILD/driver-vmlinuz)
+	DRIVER_BOOT_INITRD=$(realpath $DRIVER_BUILD/driver-initrd.cpio.gz)
+	DRIVER_BOOT_LABEL="${EXP_NAME}-driver"
+	DRIVER_BOOT_KARGS="$DRIVER_KARGS"
+	DRIVER_BOOT_AFFINITY=""
+	DRIVER_BOOT_MARKER="DRIVER READY"
+}
+
+target_boot_args() {
+	local base=$1
+	TARGET_BOOT_KERNEL="$base/vmlinuz"
+	TARGET_BOOT_INITRD="$base/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_LABEL="$EXP_NAME"
+	TARGET_BOOT_KARGS="$TARGET_KARGS"
+	TARGET_BOOT_AFFINITY="1"
+	TARGET_BOOT_MARKER=""
+}
+
 # _pty_send console log cmd marker [timeout]
 #
 # Writes cmd to the PTY at console (appending a completion echo), then waits
@@ -103,8 +139,9 @@ run() {
 	local node_target=$2
 	local tftp=$3
 	local target_ip=$4
-	local node_driver=$5
-	local driver_ip=$6
+	local node_drivers=($5)
+	local driver_ips=($6)
+	local num_drivers=${#node_drivers[@]}
 
 	# Query actual hardware properties of the target node.
 	local node_json
@@ -119,33 +156,30 @@ run() {
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
 	     "-> memcached -t ${server_threads} -m ${server_mem}"
 
-	local driver_kernel driver_initrd
-	driver_kernel=$(realpath $DRIVER_BUILD/driver-vmlinuz)
-	driver_initrd=$(realpath $DRIVER_BUILD/driver-initrd.cpio.gz)
-
-	local kargs="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0"
-	local driver_kargs="bnx2x.num_queues=20 sfc.rss_cpus=20"
-
-	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ip}"
 	local target_ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${target_ip}"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
 
-	# Boot the driver in the background so it can come up in parallel with
-	# the first target boot.  We wait for it only before the first mutilate run.
-	boot "$node_driver" "$tftp" "$driver_kernel" "$driver_initrd" \
-		"${EXP_NAME}-driver" "$driver_ip" "$driver_kargs" "" "DRIVER READY" &
-	local driver_boot_pid=$!
-
-	# Wait until the driver boot has created the shared yar instance before the
-	# target boot loop starts, so both consoles end up in the same yar process.
-	until [ -f yar.pid ] && kill -0 $(cat yar.pid) 2>/dev/null; do sleep 0.5; done
-
-	local driver_console="console-$node_driver"
-	local driver_log="boot-$node_driver.log"
 	local target_console="console-$node_target"
 	local target_log="boot-$node_target.log"
+
+	# Driver 0 is the mutilate master; every other driver is a persistent
+	# agent, attached via -a. All drivers are already leased and booted by
+	# run-one.sh before run() is called.
+	local master_ip="${driver_ips[0]}"
+	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
+
+	local agent_flags=""
+	for ((i = 1; i < num_drivers; i++)); do
+		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
+			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+		agent_flags+=" -a ${driver_ips[$i]}"
+	done
+	# --noload is required once agents are attached, else every agent
+	# redundantly reloads the keyspace; harmless/omitted for a single driver.
+	local bench_extra=""
+	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
 	for system in "upcall" "baseline"; do
 		local initrd="$base/memcached-${system}-initrd.cpio.gz"
@@ -157,8 +191,18 @@ run() {
 
 		local fin=1
 		while [ "$fin" != "0" ]; do
-			boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
-				"$EXP_NAME" "$target_ip" "$kargs" "1"
+			# The target already booted successfully once (run-one.sh's
+			# initial provisioning boot); a reboot failing here means the
+			# hardware regressed mid-experiment, not a bad initial lease --
+			# so this is fatal, not something to retry or replace.
+			if ! boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+				"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
+				echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
+				echo "FATAL: $node_target failed to reboot for system=$system after booting successfully before -- likely hardware failure, aborting." >&2
+				for i in "${!node_drivers[@]}"; do cleanup "${node_drivers[$i]}"; done
+				popd
+				exit 1
+			fi
 
 			# Start memcached on the target via PTY.
 			_pty_send "$target_console" "$target_log" \
@@ -170,13 +214,7 @@ run() {
 			if [ "$mc_ret" -ne "0" ]; then
 				fin=$mc_ret
 			else
-				# On the first iteration, ensure the driver boot has completed.
-				if [ -n "$driver_boot_pid" ]; then
-					wait "$driver_boot_pid" || true
-					driver_boot_pid=""
-				fi
-
-				# Populate keyspace from driver via SSH (SOL drops chars).
+				# Populate keyspace from the master only (SOL drops chars, hence ssh).
 				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
@@ -187,7 +225,7 @@ run() {
 					local perf_ssh_pid=$!
 					sleep 2
 
-					$ssh "mutilate -s $target_ip -T 32 -c 16 -u $UPDATE_FRAC --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 100 --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
 
 					# Signal perf to stop and finalize the output file.
@@ -205,12 +243,13 @@ run() {
 					-o UserKnownHostsFile=/dev/null \
 					"root@${target_ip}:/tmp/perf-${system}.data" \
 					"perf-${system}.data"
+				fin=$?
 			fi
 			if [ "$fin" -eq "0" ]; then
 				sshpass -p root scp \
 					-o StrictHostKeyChecking=no \
 					-o UserKnownHostsFile=/dev/null \
-					"root@${driver_ip}:/tmp/mutilate-${system}.stats" \
+					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
 					"mutilate-${system}.stats"
 				fin=$?
 			fi
@@ -218,7 +257,7 @@ run() {
 				sshpass -p root scp \
 					-o StrictHostKeyChecking=no \
 					-o UserKnownHostsFile=/dev/null \
-					"root@${driver_ip}:/tmp/mutilate-${system}.out" \
+					"root@${master_ip}:/tmp/mutilate-${system}.out" \
 					"mutilate-${system}.out"
 				fin=$?
 			fi
@@ -228,23 +267,28 @@ run() {
 		done
 	done
 
-	cleanup "$node_driver"
-	rm -f yar.pid
+	for i in "${!node_drivers[@]}"; do
+		cleanup "${node_drivers[$i]}"
+	done
 	popd
 }
 
 plot() {
+	local script
+	script=$(realpath exp-runners/$EXP_NAME/plot.py)
+	RUNNER_DIR="exp-runners/$EXP_NAME/"
+
 	# Locate or fetch the FlameGraph scripts.
 	local flamegraph_dir
-	for candidate in ~/FlameGraph /usr/share/flamegraph; do
+	for candidate in ${RUNNER_DIR}/FlameGraph ~/FlameGraph /usr/share/flamegraph; do
 		if [ -x "${candidate}/flamegraph.pl" ]; then
 			flamegraph_dir="$candidate"
 			break
 		fi
 	done
 	if [ -z "$flamegraph_dir" ]; then
-		git clone --depth 1 https://github.com/brendangregg/FlameGraph ~/FlameGraph
-		flamegraph_dir=~/FlameGraph
+		git clone --depth 1 https://github.com/brendangregg/FlameGraph ${RUNNER_DIR}/FlameGraph
+		flamegraph_dir="${RUNNER_DIR}/FlameGraph"
 	fi
 
 	local vmlinux
@@ -257,9 +301,14 @@ plot() {
 			echo "WARNING: perf-${system}.data not found, skipping" >&2
 			continue
 		fi
-		local symfs
-		symfs=$(realpath "../build/symfs-${system}")
-		perf script -i "perf-${system}.data" --vmlinux "$vmlinux" --symfs "$symfs" | \
+		# --symfs alone doesn't correctly resolve userspace symbols for this
+		# PIE binary (perf can't compute the right load-bias from a bare
+		# path lookup) -- it shows up as an unresolved "[memcached]" block
+		# instead of real function names. Registering the binary in perf's
+		# build-id cache (keyed by build-id, so no collision between the
+		# baseline/upcall binaries) lets perf resolve it correctly instead.
+		perf buildid-cache -a "../build/symfs-${system}/usr/bin/memcached"
+		perf script -i "perf-${system}.data" --vmlinux "$vmlinux" | \
 			"${flamegraph_dir}/stackcollapse-perf.pl" | \
 			"${flamegraph_dir}/flamegraph.pl" \
 				--title "memcached ${system}" \
@@ -267,6 +316,8 @@ plot() {
 				> "flamegraph-${system}.svg"
 		echo "wrote flamegraph-${system}.svg"
 	done
+
+	python3 "${script}"
 
 	popd
 }

@@ -28,12 +28,16 @@ cp $SCRIPT_DIR/init          $OUT/
 cp $SCRIPT_DIR/buildinitrd.sh $OUT/
 cp $HOME/upcalls/initrd/set-passwd.sh $OUT/
 
-# Build initramfs inside the upcall-base container (reuses existing Dockerfile)
+# Build initramfs inside the upcall-base container (reuses existing Dockerfile).
+# Kept alive via `sleep infinity` (not a shell on an allocated tty) since
+# nothing ever attaches to the container's own console -- docker exec below
+# does all the work -- and -it requires a real controlling terminal, which
+# is unreliable when this script itself is run in the background.
 docker build $HOME/upcalls/initrd/upcall-base -t upcall-base:latest
 CONTAINER=$(docker run --rm --privileged \
     -v $OUT:/src \
     -v /lib/firmware:/src/firmware \
-    -dit upcall-base:latest /bin/bash)
+    -d upcall-base:latest sleep infinity)
 
 docker exec -w /src $CONTAINER ./set-passwd.sh
 docker exec -w /src $CONTAINER ./buildinitrd.sh driver-initrd

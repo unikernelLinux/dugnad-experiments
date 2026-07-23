@@ -11,16 +11,24 @@ _lease_log() {
     [[ "$ESI_LEASE_VERBOSE" -eq 1 ]] && echo "$*" >&2
 }
 
-# lease_node <resource_class>
+# lease_node <resource_class> [<exclude_node_names>]
 #
 # Finds an available ESI offer matching <resource_class>, claims it, waits for
 # the node to appear in baremetal, then runs _setup_node to manage, adopt, set
 # persistent PXE boot, and attach to ESI_NETWORK.
 #
+# <exclude_node_names>, if given, is a space-separated list of node names to
+# skip even if offered -- used by boot_or_replace to avoid re-leasing a node
+# it already tried and released after a boot failure (ESI does not blacklist
+# a released node, so without this a bad node could otherwise be re-offered
+# and re-tried indefinitely instead of the search progressing through the
+# rest of the pool).
+#
 # On success prints "node_name lease_uuid" to stdout and returns 0.
 # On failure prints a message to stderr and returns 1.
 lease_node() {
     local resource_class=$1
+    local exclude_node_names=${2:-}
     local offers_json
 
     offers_json=$(openstack --os-cloud esi esi offer list --long -f json 2>&1)
@@ -38,10 +46,19 @@ lease_node() {
         return 1
     fi
 
-    local offer offer_uuid node_name lease_uuid node_json
+    local offer offer_uuid node_name lease_uuid node_json excluded ex
     for offer in "${offer_list[@]}"; do
         offer_uuid=$(echo "$offer" | jq -r '.UUID')
         node_name=$(echo "$offer" | jq -r '.Resource')
+
+        excluded=0
+        for ex in $exclude_node_names; do
+            [[ "$node_name" == "$ex" ]] && { excluded=1; break; }
+        done
+        if [[ $excluded -eq 1 ]]; then
+            _lease_log "lease_node: skipping $node_name, already tried and failed..."
+            continue
+        fi
 
         _lease_log "lease_node: trying offer $offer_uuid ($node_name)..."
         local try_json
@@ -88,6 +105,56 @@ lease_node() {
 
     echo "lease_node: exhausted all '$resource_class' offers without success" >&2
     return 1
+}
+
+# boot_or_replace <resource_class> <node_name> <lease_uuid> <failure_log> <boot args...>
+#
+# Attempts to PXE-boot the already-leased <node_name> via boot() (from
+# common/baremetal-runner.sh, expected already sourced by the caller),
+# passing <boot args...> straight through. On success, prints
+# "node_name lease_uuid" (possibly a replacement, see below) to stdout and
+# returns 0.
+#
+# On boot failure: logs one line to <failure_log> (timestamp, node, lease,
+# resource class, and the boot-<node>.log filename for the full console
+# output boot() already tees there), cleans up and releases the bad lease,
+# then leases a fresh node of the same <resource_class> and retries the
+# boot. Repeats until a boot succeeds or lease_node reports the class
+# exhausted, in which case this returns 1.
+#
+# boot()'s own stdout must stay redirected here: every caller of
+# boot_or_replace captures its entire stdout to parse the returned
+# "node_name lease_uuid" line, and boot() prints several openstack console
+# commands' output unredirected.
+boot_or_replace() {
+    local resource_class=$1 node_name=$2 lease_uuid=$3 failure_log=$4
+    shift 4
+    local tried_nodes=""
+
+    while true; do
+        if boot "$node_name" "$@" > /dev/null; then
+            echo "$node_name $lease_uuid"
+            return 0
+        fi
+
+        echo "$(date -u +%FT%TZ) node=$node_name lease=$lease_uuid class=$resource_class boot_log=boot-${node_name}.log" >> "$failure_log"
+        echo "boot_or_replace: $node_name failed to boot, releasing and trying a replacement..." >&2
+        # cleanup() also runs an unredirected `openstack ... console auth
+        # token delete` -- same corruption risk as boot() itself, since this
+        # whole function's stdout is captured by the caller to parse the
+        # final "node_name lease_uuid" line.
+        cleanup "$node_name" > /dev/null
+        release_node "$lease_uuid" >/dev/null 2>&1
+        tried_nodes="$tried_nodes $node_name"
+
+        local lease_out
+        lease_out=$(lease_node "$resource_class" "$tried_nodes")
+        if [[ $? -ne 0 ]]; then
+            echo "boot_or_replace: '$resource_class' exhausted, no replacement available" >&2
+            return 1
+        fi
+        read -r node_name lease_uuid <<< "$lease_out"
+    done
 }
 
 # release_node <lease_uuid>

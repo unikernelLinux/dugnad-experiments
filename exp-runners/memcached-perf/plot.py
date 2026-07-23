@@ -6,7 +6,6 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 SYSTEMS = ['baseline', 'upcall']
-ITERS = [1, 2, 3, 4, 5]
 CDF_POINTS = 2000
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
 
@@ -21,20 +20,16 @@ fig, ax = plt.subplots()
 any_data = False
 
 for system in SYSTEMS:
-    samples = []
-    for it in ITERS:
-        path = f'mutilate-{system}-{it}.stats'
-        if not os.path.exists(path):
-            continue
-        print(f'loading {path} …', flush=True)
-        samples.append(load_latencies(path))
-
-    if not samples:
-        print(f'no stats files found for {system}, skipping')
+    # memcached-perf is single-pass (no ITERS), unlike memcached: one
+    # mutilate-{system}.stats file per system, no iteration suffix.
+    path = f'mutilate-{system}.stats'
+    if not os.path.exists(path):
+        print(f'no stats file found for {system}, skipping')
         continue
 
+    print(f'loading {path} …', flush=True)
     any_data = True
-    lat = np.concatenate(samples)
+    lat = load_latencies(path)
     quantiles = np.linspace(0, 1, CDF_POINTS)
     cdf_vals = np.quantile(lat, quantiles)
     avg_val = float(lat.mean())

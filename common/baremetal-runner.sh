@@ -1,7 +1,29 @@
 #!/bin/bash
 
 init() {
-	/bin/true
+	# Starts the shared console-multiplexer yar instance as a persistent
+	# daemon (no -x), before any node boots. boot() already knows how to add
+	# a console to an already-running yar instance (the branch below is only
+	# ever a cold-start fallback); starting it here up front means every
+	# boot() call, even fired concurrently, always finds yar already up and
+	# just adds its console -- no race to create the shared instance.
+	if [ -f yar.pid ] && kill -0 $(cat yar.pid) 2>/dev/null; then
+		return 0
+	fi
+	rm -f yar.pid
+	yar -s '~.' &
+	echo $! > yar.pid
+}
+
+# stop_yar
+#
+# Terminates the persistent yar instance started by init(). Since yar is
+# started without -x, it does not self-exit when the last console is
+# removed, so this must be called explicitly once at the very end of a run,
+# after every node's cleanup() has already run.
+stop_yar() {
+	[ -f yar.pid ] && kill $(cat yar.pid) 2>/dev/null
+	rm -f yar.pid
 }
 
 boot() {

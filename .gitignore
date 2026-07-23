@@ -1,6 +1,9 @@
 experiments
 exp-runners/event-stress/result_preprocessor
 exp-runners/memcached/mutilate
+exp-runners/memcached-cotenant/mutilate
+exp-runners/memcached-cotenant/__pycache__/
 exp-runners/memcached-perf/mutilate
+exp-runners/memcached-perf/FlameGraph
+exp-runners/memcached-perf/__pycache__/
 build
-
