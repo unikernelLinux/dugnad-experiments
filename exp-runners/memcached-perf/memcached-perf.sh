@@ -276,7 +276,7 @@ run() {
 plot() {
 	local script
 	script=$(realpath exp-runners/$EXP_NAME/plot.py)
-	RUNNER_DIR="exp-runners/$EXP_NAME/"
+	RUNNER_DIR=$(realpath exp-runners/$EXP_NAME)
 
 	# Locate or fetch the FlameGraph scripts.
 	local flamegraph_dir
@@ -293,6 +293,8 @@ plot() {
 
 	local vmlinux
 	vmlinux=$(realpath build/vmlinux)
+	local symfs_base
+	symfs_base=$(realpath build)
 
 	pushd experiments/$EXP_NAME
 
@@ -307,7 +309,7 @@ plot() {
 		# instead of real function names. Registering the binary in perf's
 		# build-id cache (keyed by build-id, so no collision between the
 		# baseline/upcall binaries) lets perf resolve it correctly instead.
-		perf buildid-cache -a "../build/symfs-${system}/usr/bin/memcached"
+		perf buildid-cache -a "${symfs_base}/symfs-${system}/usr/bin/memcached"
 		perf script -i "perf-${system}.data" --vmlinux "$vmlinux" | \
 			"${flamegraph_dir}/stackcollapse-perf.pl" | \
 			"${flamegraph_dir}/flamegraph.pl" \
