@@ -141,7 +141,7 @@ boot() {
 
 cleanup() {
 	kill $(cat tee-$1.pid) 2>/dev/null
-	rm -f tee-$1.pid boot-$1.log
+	rm -f tee-$1.pid
 
 	# Remove from yar; yar sends '~.' before stopping websocat (-s flag), then
 	# closes the PTY.  When the last console is removed yar exits (-x flag).

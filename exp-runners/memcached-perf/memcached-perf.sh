@@ -10,7 +10,7 @@ KEYSPACE=500000
 ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.1
 KEYSIZE="fixed:64"
-VALUESIZE="uniform:4096"
+VALUESIZE="uniform:1024"
 BENCH_TIME=60
 
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
