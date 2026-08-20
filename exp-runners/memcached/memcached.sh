@@ -11,9 +11,19 @@ ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.2
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
-BENCH_TIME=180
+BENCH_TIME=60
 
-ITERS="1 2 3 4 5"
+# QPS-vs-latency sweep: mutilate's --scan=min:max:step runs one internal
+# benchmark pass per QPS point (each for BENCH_TIME seconds) and prints one
+# summary line per point (percentile latencies + achieved QPS), instead of
+# one fixed-rate run per invocation. min=0 is deliberately excluded --
+# mutilate treats qps<=0 as unthrottled/closed-loop (fire as fast as
+# possible), not "no load", so it wouldn't land at the low end of the curve.
+QPS_SCAN_MIN=200000
+QPS_SCAN_MAX=2000000
+QPS_SCAN_STEP=200000
+
+ITERS="1 2 3"
 
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
@@ -219,21 +229,13 @@ run() {
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --save=/tmp/mutilate-${system}-${iter}.stats > /tmp/mutilate-${system}-${iter}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
 						fin=$?
 					else
 						fin=$load_ret
 					fi
 				fi
 
-				if [ "$fin" -eq "0" ]; then
-					sshpass -p root scp \
-						-o StrictHostKeyChecking=no \
-						-o UserKnownHostsFile=/dev/null \
-						"root@${master_ip}:/tmp/mutilate-${system}-${iter}.stats" \
-						"mutilate-${system}-${iter}.stats"
-					fin=$?
-				fi
 				if [ "$fin" -eq "0" ]; then
 					sshpass -p root scp \
 						-o StrictHostKeyChecking=no \
