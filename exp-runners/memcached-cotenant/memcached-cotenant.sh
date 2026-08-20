@@ -31,9 +31,27 @@ declare -A SYSTEM_CPU_MODE=(
 
 KEYSPACE=500000
 UPDATE_FRAC=0.2
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:8192"
-BENCH_TIME=180
+# fb_key/fb_value/fb_ia are mutilate's built-in Facebook ETC trace
+# distributions (Atikoglu et al., SIGMETRICS 2012) -- a real, citable trace
+# rather than ad-hoc sizes, and specifically required for the load-varying
+# mechanism below (it manipulates the interarrival generator as a GPareto,
+# which fb_ia is and exponential is not).
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
+IADIST="fb_ia"
+
+# The load-varying mutilate build (cherry-picked from
+# https://github.com/awadyn/mutilate, see memory for which commits) steps
+# each connection's target QPS up/down every OSC_STEP_SECONDS, flipping
+# direction every OSC_HALF_PERIOD seconds -- a bounded triangle-wave
+# oscillation, not the unbounded doubling at that fork's current tip. These
+# two values MUST match whatever is actually hardcoded in the mutilate
+# build in use (there's no CLI flag for it) -- update both together.
+OSC_HALF_PERIOD=60
+OSC_FULL_PERIOD=$((OSC_HALF_PERIOD * 2))
+
+# Long enough to show several full oscillation cycles, not just one ramp.
+BENCH_TIME=$((OSC_FULL_PERIOD * 4))
 
 ITERS="1 2 3"
 
@@ -47,8 +65,11 @@ MC_PORT_B=11212
 # instance a 2-node cluster by default. Bump run-one.sh's num-drivers (and
 # the halving below still applies) if two nodes per instance isn't enough
 # load once this is running for real.
-DRIVER_THREADS=64
-DRIVER_CONNS=16
+# Driver machines are Dell FC430s (20 cores) -- matches memcached.sh/
+# memcached-perf.sh's sizing, oversubscribing threads past the core count
+# doesn't help.
+DRIVER_THREADS=20
+DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/driver"
@@ -323,10 +344,15 @@ run() {
 						# servers would aggregate stats and hide whether one
 						# instance's load is affecting the other, which is
 						# the whole point of this experiment.
-						$ssh_b "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -D 4 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-b.stats > /tmp/mutilate-${system}-${iter}-b.out 2>&1" &
+						# Instance B's oscillation starts OSC_HALF_PERIOD seconds
+						# after A's, putting the two sub-clusters in anti-phase
+						# (A ramping up while B ramps down, and vice versa) --
+						# see OSC_HALF_PERIOD's definition for why this alone
+						# is enough without any new mutilate flag.
+						$ssh_b "sleep $OSC_HALF_PERIOD; ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -D 4 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-b.stats > /tmp/mutilate-${system}-${iter}-b.out 2>&1" &
 						local bench_b_pid=$!
 
-						$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -D 4 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-a.stats > /tmp/mutilate-${system}-${iter}-a.out 2>&1"
+						$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -D 4 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-a.stats > /tmp/mutilate-${system}-${iter}-a.out 2>&1"
 						local fin_a=$?
 
 						wait $bench_b_pid
