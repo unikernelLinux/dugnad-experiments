@@ -123,6 +123,13 @@ build() {
 		git clone https://github.com/unikernelLinux/mutilate.git
 	fi
 	pushd mutilate
+	# Pull + clean-rebuild every time, not just on first clone -- an
+	# existing checkout was silently going stale (e.g. missing a zeromq
+	# fix pushed upstream), and scons's configure step (zeromq detection
+	# in particular) is cached, so a stale build could linger even after
+	# a pull without -c.
+	git pull
+	scons -c
 	scons
 	popd
 	popd

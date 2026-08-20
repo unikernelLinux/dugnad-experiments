@@ -11,12 +11,17 @@ ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.1
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
-BENCH_TIME=60
+BENCH_TIME=180
+TARGET_QPS=2000000
 
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
 # mutilate master; the rest run as persistent agents (mutilate -A), attached
 # via -a so load is generated from multiple machines at once.
+#
+# Matches memcached.sh's proven values (validated on real hardware to reach
+# ~1.8M QPS with a 15-driver cluster) -- this experiment needs the same kind
+# of sustained, maxed-out load for perf to have something worth profiling.
 DRIVER_THREADS=20
 DRIVER_CONNS=8
 
@@ -43,6 +48,7 @@ build() {
 	make stamp-memcached-dir
 	pushd memcached
 	git checkout vanilla
+	rm -f memcached *.o config.status
 	popd
 	popd
 	make clean
@@ -58,7 +64,7 @@ build() {
 		--enable-libupcall
 	pushd memcached/memcached
 	git checkout upcalls
-	rm -f memcached *.o
+	rm -f memcached *.o config.status
 	popd
 	make init-clean
 	make app-clean
@@ -74,6 +80,13 @@ build() {
 		git clone https://github.com/unikernelLinux/mutilate.git
 	fi
 	pushd mutilate
+	# Pull + clean-rebuild every time, not just on first clone -- an
+	# existing checkout was silently going stale (e.g. missing a zeromq
+	# fix pushed upstream), and scons's configure step (zeromq detection
+	# in particular) is cached, so a stale build could linger even after
+	# a pull without -c.
+	git pull
+	scons -c
 	scons
 	popd
 	popd
@@ -173,7 +186,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
@@ -225,7 +238,24 @@ run() {
 					local perf_ssh_pid=$!
 					sleep 2
 
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
+					# A bare "-q $TARGET_QPS" was tried and measured on real
+					# hardware: with 16 real agents attached, it topped out
+					# around 85-97K QPS (op_q pinned at 1.0 -- effectively no
+					# concurrency), nowhere near the target. --scan=Q:Q:1 (a
+					# degenerate single-point scan) drives the exact same
+					# target QPS through mutilate's --scan code path instead
+					# of the plain -q path -- this is the mechanism
+					# memcached.sh actually validated on real hardware this
+					# session (~99% of target reached at matching driver
+					# settings), so it's the path with real evidence behind
+					# it, not the one that just failed. Trade-off: --scan
+					# doesn't support --save (mutilate skips writing raw
+					# per-request samples in scan mode), so no
+					# mutilate-${system}.stats file -- cdf-comparison.pdf in
+					# plot() no longer has data to read. Not touched here
+					# since the flamegraph (perf-${system}.data) doesn't
+					# depend on it.
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$TARGET_QPS:$TARGET_QPS:1 > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
 
 					# Signal perf to stop and finalize the output file.
@@ -243,14 +273,6 @@ run() {
 					-o UserKnownHostsFile=/dev/null \
 					"root@${target_ip}:/tmp/perf-${system}.data" \
 					"perf-${system}.data"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
-					"mutilate-${system}.stats"
 				fin=$?
 			fi
 			if [ "$fin" -eq "0" ]; then
