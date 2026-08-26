@@ -144,7 +144,10 @@ target_boot_args() {
 _pty_send() {
 	local console=$1 log=$2 cmd=$3 marker=$4 timeout=${5:-120}
 	printf '%s\necho %s_$?\n' "$cmd" "$marker" > "$console"
-	timeout "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
+	# -f/--foreground: keeps the wrapped command in this script's process
+	# group instead of timeout's default isolated one, so Ctrl-C at the
+	# terminal actually reaches it instead of being silently swallowed.
+	timeout -f "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
 }
 
 run() {
@@ -255,7 +258,7 @@ run() {
 					# plot() no longer has data to read. Not touched here
 					# since the flamegraph (perf-${system}.data) doesn't
 					# depend on it.
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$TARGET_QPS:$TARGET_QPS:1 > /tmp/mutilate-${system}.out 2>&1"
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 64 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$TARGET_QPS:$TARGET_QPS:1 > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
 
 					# Signal perf to stop and finalize the output file.

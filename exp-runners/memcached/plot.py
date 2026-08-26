@@ -33,7 +33,6 @@ def load_scan_points(system):
 
 
 fig, ax_latency = plt.subplots()
-ax_qps = ax_latency.twinx()
 any_data = False
 
 for system in SYSTEMS:
@@ -44,27 +43,20 @@ for system in SYSTEMS:
 
     any_data = True
     # Average across iterations at each target (requested) QPS point.
-    grouped = df.groupby('target')[['qps', 'p99']].mean().sort_index()
+    grouped = df.groupby('target')[['p99']].mean().sort_index()
 
     color = COLORS[system]
     ax_latency.plot(grouped.index / 1e6, grouped['p99'], marker='o',
                      color=color, linestyle='-', linewidth=1.5,
                      label=f'{system} p99 latency')
-    ax_qps.plot(grouped.index / 1e6, grouped['qps'] / 1e6, marker='s',
-                color=color, linestyle='--', linewidth=1.5,
-                label=f'{system} achieved QPS')
 
 if not any_data:
     print('no data found')
 else:
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
     ax_latency.set_ylabel('p99 read latency (µs)')
-    ax_qps.set_ylabel('Achieved QPS (in Millions)')
-    ax_latency.set_title('Latency and achieved throughput vs. requested load — baseline vs upcall')
-
-    handles1, labels1 = ax_latency.get_legend_handles_labels()
-    handles2, labels2 = ax_qps.get_legend_handles_labels()
-    ax_latency.legend(handles1 + handles2, labels1 + labels2, fontsize='small')
+    ax_latency.set_title('Latency vs. requested load — baseline vs upcall')
+    ax_latency.legend(fontsize='small')
 
     plt.tight_layout()
     plt.savefig('qps-latency.pdf')
