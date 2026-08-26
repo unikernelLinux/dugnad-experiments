@@ -1,0 +1,8 @@
+# Node names to never lease, one per line. '#' starts a comment; blank
+# lines are ignored. Read by run-one.sh and passed straight through to
+# lease_node's existing exclude_node_names mechanism (the same one
+# boot_or_replace uses to skip a node it just discarded within a run) --
+# see common/esi-lease.sh.
+MOC-R4PAC22U33-S3C
+MOC-R4PAC24U37-S1B
+MOC-R4PAC24U33-S3B

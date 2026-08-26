@@ -131,11 +131,16 @@ boot() {
 	cat console-$1 | tee -a boot-$1.log > /dev/null &
 	echo $! > tee-$1.pid
 
+	# -f/--foreground: without it, timeout puts the wrapped command in its own
+	# process group so it can kill stragglers on expiry -- but that also
+	# isolates it from the terminal's foreground group, so a Ctrl-C at the
+	# terminal never reaches it. -f keeps it in this script's group so it
+	# actually receives Ctrl-C instead of silently swallowing it.
 	if [ -z "${9}" ] ; then
-		timeout -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'UPCALL BOOTED'"
+		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'UPCALL BOOTED'"
 		sleep 5
 	else
-		timeout -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${9}\""
+		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${9}\""
 	fi
 }
 

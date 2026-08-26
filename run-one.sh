@@ -33,6 +33,28 @@ for ((i = 0; i < NUM_DRIVERS; i++)); do
 	DRIVER_IPS+=("${_ip_octets[0]}.${_ip_octets[1]}.${_ip_octets[2]}.$((_ip_octets[3] + i))")
 done
 
+# Nodes to never lease (persists across runs, unlike boot_or_replace's
+# within-run exclude list) -- see bad-nodes.txt. Fed into the same
+# exclude_node_names parameter lease_node already has.
+BAD_NODES=$(grep -v '^\s*#' "$(dirname "$0")/bad-nodes.txt" 2>/dev/null | xargs)
+
+# _release_all releases whatever leases are currently held, however far the
+# script got -- installed as an EXIT trap as early as possible (before any
+# lease_node call) so a Ctrl-C during the often-long leasing/booting phase
+# doesn't leak leases with nothing to clean them up. LEASE_TARGET/
+# LEASE_DRIVERS are read as globals at the time the trap actually fires
+# (this is a function, not a string), so it stays correct as those get
+# populated, and reassigned on discard-and-replace, later in the script.
+LEASE_TARGET="" LEASE_DRIVERS=()
+_release_all() {
+	[[ -n "$LEASE_TARGET" ]] && release_node "$LEASE_TARGET"
+	for lease in "${LEASE_DRIVERS[@]}"; do [[ -n "$lease" ]] && release_node "$lease"; done
+	# yar.pid is relative to experiments/$EXP (same convention boot()/cleanup()
+	# use for all their per-node state), regardless of cwd when this trap fires.
+	pushd "experiments/$EXP" > /dev/null 2>&1 && { stop_yar; popd > /dev/null; }
+}
+trap _release_all EXIT
+
 echo "Leasing target ($TARGET_CLASS) and $NUM_DRIVERS driver(s) ($DRIVER_CLASS) in parallel with build."
 echo "  build output:  experiments/$EXP/build.log"
 echo "  lease/boot output: experiments/$EXP/lease.log"
@@ -42,7 +64,7 @@ BUILD_PID=$!
 
 LEASE_TARGET_OUT=$(mktemp)
 LEASE_TARGET_ERR=$(mktemp)
-lease_node "$TARGET_CLASS" > "$LEASE_TARGET_OUT" 2> "$LEASE_TARGET_ERR" &
+lease_node "$TARGET_CLASS" "$BAD_NODES" > "$LEASE_TARGET_OUT" 2> "$LEASE_TARGET_ERR" &
 LEASE_PIDS=($!)
 LEASE_OUTS=("$LEASE_TARGET_OUT")
 LEASE_ERRS=("$LEASE_TARGET_ERR")
@@ -50,7 +72,7 @@ LEASE_ERRS=("$LEASE_TARGET_ERR")
 DRIVER_OUTS=() DRIVER_ERRS=()
 for ((i = 0; i < NUM_DRIVERS; i++)); do
 	out=$(mktemp); err=$(mktemp)
-	lease_node "$DRIVER_CLASS" > "$out" 2> "$err" &
+	lease_node "$DRIVER_CLASS" "$BAD_NODES" > "$out" 2> "$err" &
 	LEASE_PIDS+=($!)
 	LEASE_OUTS+=("$out")
 	LEASE_ERRS+=("$err")
@@ -82,8 +104,9 @@ wait "$BUILD_PID"; BUILD_RET=$?
 [[ $BUILD_RET -ne 0 ]] && echo "build failed, see experiments/$EXP/build.log" >&2
 
 if [[ $LEASE_FAILED -ne 0 || $BUILD_RET -ne 0 ]]; then
-	[[ -n "$LEASE_TARGET" ]] && release_node "$LEASE_TARGET"
-	for lease in "${LEASE_DRIVERS[@]}"; do [[ -n "$lease" ]] && release_node "$lease"; done
+	# _release_all (installed as an EXIT trap above) releases $LEASE_TARGET/
+	# $LEASE_DRIVERS on the way out -- nothing to boot/clean up yet at this
+	# point, so a bare exit is enough.
 	exit 1
 fi
 echo "Target: $NODE_TARGET (lease: $LEASE_TARGET)"
@@ -152,26 +175,19 @@ rm -f "${BOOT_OUTS[@]}"
 
 # Still inside experiments/$EXP here: any node that DID boot successfully
 # needs cleanup() (console/yar teardown) before its lease is released, same
-# as boot_or_replace does internally for a node it discards.
+# as boot_or_replace does internally for a node it discards -- _release_all
+# (the EXIT trap) releases the leases below but doesn't call cleanup()
+# itself, since it assumes run() already did as part of normal completion,
+# which isn't true on this failure path.
 if [[ $BOOT_FAILED -ne 0 ]]; then
-	[[ -n "$LEASE_TARGET" ]] && { cleanup "$NODE_TARGET"; release_node "$LEASE_TARGET"; }
+	[[ -n "$LEASE_TARGET" ]] && cleanup "$NODE_TARGET"
 	for i in "${!LEASE_DRIVERS[@]}"; do
-		[[ -n "${LEASE_DRIVERS[$i]}" ]] && { cleanup "${NODE_DRIVERS[$i]}"; release_node "${LEASE_DRIVERS[$i]}"; }
+		[[ -n "${LEASE_DRIVERS[$i]}" ]] && cleanup "${NODE_DRIVERS[$i]}"
 	done
-	stop_yar
 	popd > /dev/null
 	exit 1
 fi
 popd > /dev/null
-
-_release_all() {
-	release_node "$LEASE_TARGET"
-	for lease in "${LEASE_DRIVERS[@]}"; do release_node "$lease"; done
-	# yar.pid is relative to experiments/$EXP (same convention boot()/cleanup()
-	# use for all their per-node state), regardless of cwd when this trap fires.
-	pushd "experiments/$EXP" > /dev/null 2>&1 && { stop_yar; popd > /dev/null; }
-}
-trap _release_all EXIT
 
 echo "Running experiment, output: experiments/$EXP/run.log"
 set -x
