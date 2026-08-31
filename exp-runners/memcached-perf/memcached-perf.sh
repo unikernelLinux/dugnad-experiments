@@ -1,0 +1,330 @@
+#!/bin/bash
+
+EXP_NAME="memcached-perf"
+
+# Mutilate workload parameters approximating Twitter cache trace characteristics:
+#   - Zipfian theta 0.99: heavy key skew observed in Twitter cluster traces
+#   - 10% sets: Twitter caches are read-dominated (~90% GETs)
+#   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
+KEYSPACE=500000
+ZIPFIAN_THETA=0.99
+UPDATE_FRAC=0.1
+KEYSIZE="fixed:64"
+VALUESIZE="uniform:1024"
+BENCH_TIME=180
+TARGET_QPS=2000000
+
+# Hardware/software counters sampled on the target's memcached process for
+# the duration of the saturated benchmark, via `perf stat`. Grounded in
+# upcall's real design, not generic assumptions:
+#   - cpu-migrations: upcall pins every userspace thread permanently once
+#     running -- a thread's own execution never migrates. This is a
+#     deliberate contrast against the baseline (CFS-scheduled, no pinning),
+#     not expected to be an upcall signal on its own.
+#   - LLC-load-misses: upcall guarantees an I/O completion is always
+#     delivered to a core sharing the LLC with wherever the packet was
+#     processed in softIRQ -- this tests whether that design guarantee
+#     holds in practice.
+#   - L1-dcache-load-misses / dTLB-load-misses: L1/TLB are per-core
+#     regardless of LLC sharing, so these capture the smaller residual cost
+#     NOT covered by the LLC-locality guarantee above.
+#   - cycles/instructions/task-clock/context-switches/page-faults/
+#     stalled-cycles-frontend/stalled-cycles-backend: standard baseline
+#     counters for overall CPU efficiency (IPC, stall breakdown).
+PERF_EVENTS="cycles,instructions,task-clock,context-switches,cpu-migrations,page-faults,LLC-load-misses,L1-dcache-load-misses,dTLB-load-misses,stalled-cycles-frontend,stalled-cycles-backend"
+
+# Mutilate cluster driving load against the target: node-drivers/driver-ips
+# are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
+# mutilate master; the rest run as persistent agents (mutilate -A), attached
+# via -a so load is generated from multiple machines at once.
+#
+# Matches memcached.sh's proven values (validated on real hardware to reach
+# ~1.8M QPS with a 15-driver cluster) -- this experiment needs the same kind
+# of sustained, maxed-out load for the counters to reflect a saturated run.
+DRIVER_THREADS=20
+DRIVER_CONNS=8
+
+# Where common/driver/build.sh places its output (relative to repo root).
+DRIVER_BUILD="build/driver"
+
+# numa_balancing=disable: automatic NUMA balancing's periodic per-thread
+# page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
+# pileup under a many-threaded server (memcached, 20+ threads) taking a very
+# high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
+# a sibling experiment sharing this same target config, 2026-08-28. Not an
+# upcall issue -- none of the stuck CPUs were executing upcall code.
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable"
+DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20"
+
+build() {
+	local base=$1
+
+	rm -Rf $DRIVER_BUILD
+
+	# Build UKL kernels
+	pushd $base
+	autoreconf -i
+	./configure \
+		--with-program=memcached
+	make clean
+	pushd memcached
+	make stamp-memcached-dir
+	pushd memcached
+	git checkout vanilla
+	rm -f memcached *.o config.status
+	popd
+	popd
+	make clean
+	make -j$(nproc) vmlinuz
+	make upcall-initrd.cpio.gz
+	mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+
+	autoreconf -i
+	./configure \
+		--with-program=memcached \
+		--enable-libupcall
+	pushd memcached/memcached
+	git checkout upcalls
+	rm -f memcached *.o config.status
+	popd
+	make init-clean
+	make app-clean
+	make upcall-initrd.cpio.gz
+	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+	popd
+
+	# Build mutilate — the binary is picked up by the driver initramfs build below.
+	pushd exp-runners/$EXP_NAME
+	if [ ! -d mutilate ]; then
+		git clone https://github.com/unikernelLinux/mutilate.git
+	fi
+	pushd mutilate
+	# Pull + clean-rebuild every time, not just on first clone -- an
+	# existing checkout was silently going stale (e.g. missing a zeromq
+	# fix pushed upstream), and scons's configure step (zeromq detection
+	# in particular) is cached, so a stale build could linger even after
+	# a pull without -c.
+	git pull
+	scons -c
+	scons
+	popd
+	popd
+
+	# Stage client binaries for the driver initramfs, then build it.
+	mkdir -p $DRIVER_BUILD/app
+	cp exp-runners/$EXP_NAME/mutilate/mutilate $DRIVER_BUILD/app/
+	common/driver/build.sh $DRIVER_BUILD
+
+	if [ ! -f $DRIVER_BUILD/driver-vmlinuz ] || [ ! -f $DRIVER_BUILD/driver-initrd.cpio.gz ]; then
+		echo "Driver build failed: missing output files" >&2
+		exit 1
+	fi
+
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
+		echo "Upcall kernel build failed: missing output files" >&2
+		exit 1
+	fi
+}
+
+# driver_boot_args / target_boot_args
+#
+# Called by run-one.sh, after build() has finished, to get this experiment's
+# boot() arguments for its generic replace-on-failure initial provisioning
+# boot of every driver slot and the target. Set as globals (rather than
+# echoed) since kargs contains spaces and would not survive a
+# read/word-split round trip.
+driver_boot_args() {
+	DRIVER_BOOT_KERNEL=$(realpath $DRIVER_BUILD/driver-vmlinuz)
+	DRIVER_BOOT_INITRD=$(realpath $DRIVER_BUILD/driver-initrd.cpio.gz)
+	DRIVER_BOOT_LABEL="${EXP_NAME}-driver"
+	DRIVER_BOOT_KARGS="$DRIVER_KARGS"
+	DRIVER_BOOT_AFFINITY=""
+	DRIVER_BOOT_MARKER="DRIVER READY"
+}
+
+target_boot_args() {
+	local base=$1
+	TARGET_BOOT_KERNEL="$base/vmlinuz"
+	TARGET_BOOT_INITRD="$base/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_LABEL="$EXP_NAME"
+	TARGET_BOOT_KARGS="$TARGET_KARGS"
+	TARGET_BOOT_AFFINITY="1"
+	TARGET_BOOT_MARKER=""
+}
+
+# _pty_send console log cmd marker [timeout]
+#
+# Writes cmd to the PTY at console (appending a completion echo), then waits
+# up to timeout seconds for "marker_0" to appear in log (exit code 0 means
+# the remote command succeeded).  Returns non-zero on timeout or failure.
+_pty_send() {
+	local console=$1 log=$2 cmd=$3 marker=$4 timeout=${5:-120}
+	printf '%s\necho %s_$?\n' "$cmd" "$marker" > "$console"
+	# -f/--foreground: keeps the wrapped command in this script's process
+	# group instead of timeout's default isolated one, so Ctrl-C at the
+	# terminal actually reaches it instead of being silently swallowed.
+	timeout -f "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
+}
+
+run() {
+	local base=$1
+	local node_target=$2
+	local tftp=$3
+	local target_ip=$4
+	local node_drivers=($5)
+	local driver_ips=($6)
+	local num_drivers=${#node_drivers[@]}
+
+	# Query actual hardware properties of the target node.
+	local node_json
+	node_json=$(openstack --os-cloud esi baremetal node show "$node_target" -f json)
+	local server_threads
+	server_threads=$(echo "$node_json" | jq -r '.properties.cpus')
+	server_threads=$(( server_threads / 2 ))
+	local node_mem_mb
+	node_mem_mb=$(echo "$node_json" | jq -r '.properties.memory_mb')
+	local server_mem=$(( node_mem_mb * 80 / 100 ))
+
+	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
+	     "-> memcached -t ${server_threads} -m ${server_mem}"
+
+	local target_ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${target_ip}"
+
+	mkdir -p experiments/$EXP_NAME
+	pushd experiments/$EXP_NAME
+
+	local target_console="console-$node_target"
+	local target_log="boot-$node_target.log"
+
+	# Driver 0 is the mutilate master; every other driver is a persistent
+	# agent, attached via -a. All drivers are already leased and booted by
+	# run-one.sh before run() is called.
+	local master_ip="${driver_ips[0]}"
+	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
+
+	local agent_flags=""
+	for ((i = 1; i < num_drivers; i++)); do
+		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
+			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+		agent_flags+=" -a ${driver_ips[$i]}"
+	done
+	# --noload is required once agents are attached, else every agent
+	# redundantly reloads the keyspace; harmless/omitted for a single driver.
+	local bench_extra=""
+	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
+
+	# -Q reserves a slice of the master's own aggregate QPS share for its
+	# sampling connections. With zero agents attached, the master carries
+	# the entire target load itself -- an unconditional -Q would clamp its
+	# own achieved rate down to just that reserved slice, since nothing
+	# else is there to carry the rest. Only meaningful once other drivers
+	# (agents) exist to carry the remainder.
+	local measure_qps_flag=""
+	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
+
+	for system in "upcall" "baseline"; do
+		local initrd="$base/memcached-${system}-initrd.cpio.gz"
+		if [ "$system" == "baseline" ]; then
+			local mc_args="-u root -t ${server_threads} -m ${server_mem}"
+		else
+			local mc_args="-u root -m ${server_mem}"
+		fi
+
+		local fin=1
+		while [ "$fin" != "0" ]; do
+			# The target already booted successfully once (run-one.sh's
+			# initial provisioning boot); a reboot failing here means the
+			# hardware regressed mid-experiment, not a bad initial lease --
+			# so this is fatal, not something to retry or replace.
+			if ! boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+				"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
+				echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
+				echo "FATAL: $node_target failed to reboot for system=$system after booting successfully before -- likely hardware failure, aborting." >&2
+				for i in "${!node_drivers[@]}"; do cleanup "${node_drivers[$i]}"; done
+				popd
+				exit 1
+			fi
+
+			# Start memcached on the target via PTY.
+			_pty_send "$target_console" "$target_log" \
+				"memcached $mc_args &" \
+				"MC_${system}" \
+				30
+			local mc_ret=$?
+
+			if [ "$mc_ret" -ne "0" ]; then
+				fin=$mc_ret
+			else
+				# Populate keyspace from the master only (SOL drops chars, hence ssh).
+				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				local load_ret=$?
+
+				if [ "$load_ret" -eq "0" ]; then
+					# Start perf stat on the target for the duration of the
+					# benchmark, counting PERF_EVENTS on the memcached process.
+					local perfstat_ssh_pid
+					perfstat_ssh_pid=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
+						'$(pgrep memcached)' "/tmp/perfstat-${system}.tsv")
+
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
+					fin=$?
+
+					# Signal perf stat to stop and finalize the output file.
+					perf_stop "$target_ssh" "$perfstat_ssh_pid"
+				else
+					fin=$load_ret
+				fi
+			fi
+
+			if [ "$fin" -eq "0" ]; then
+				sshpass -p root scp \
+					-o StrictHostKeyChecking=no \
+					-o UserKnownHostsFile=/dev/null \
+					"root@${target_ip}:/tmp/perfstat-${system}.tsv" \
+					"perfstat-${system}.tsv"
+				fin=$?
+			fi
+			if [ "$fin" -eq "0" ]; then
+				sshpass -p root scp \
+					-o StrictHostKeyChecking=no \
+					-o UserKnownHostsFile=/dev/null \
+					"root@${master_ip}:/tmp/mutilate-${system}.out" \
+					"mutilate-${system}.out"
+				fin=$?
+			fi
+			if [ "$fin" -eq "0" ]; then
+				sshpass -p root scp \
+					-o StrictHostKeyChecking=no \
+					-o UserKnownHostsFile=/dev/null \
+					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
+					"mutilate-${system}.stats"
+				fin=$?
+			fi
+
+			sleep 5
+			cleanup "$node_target"
+		done
+	done
+
+	for i in "${!node_drivers[@]}"; do
+		cleanup "${node_drivers[$i]}"
+	done
+	popd
+}
+
+plot() {
+	local script
+	script=$(realpath exp-runners/$EXP_NAME/plot.py)
+
+	pushd experiments/$EXP_NAME
+	python3 "${script}"
+	popd
+}
+
+$(return >/dev/null 2>&1)
+
+if [ "$?" -ne "0" ]; then
+	build $1
+	run $1 $2 $3 $4 $5 $6
+	plot
+fi
