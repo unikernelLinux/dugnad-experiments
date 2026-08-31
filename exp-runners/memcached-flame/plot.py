@@ -20,7 +20,7 @@ fig, ax = plt.subplots()
 any_data = False
 
 for system in SYSTEMS:
-    # memcached-perf is single-pass (no ITERS), unlike memcached: one
+    # memcached-flame is single-pass (no ITERS), unlike memcached: one
     # mutilate-{system}.stats file per system, no iteration suffix.
     path = f'mutilate-{system}.stats'
     if not os.path.exists(path):

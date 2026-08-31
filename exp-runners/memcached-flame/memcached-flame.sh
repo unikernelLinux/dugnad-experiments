@@ -1,6 +1,6 @@
 #!/bin/bash
 
-EXP_NAME="memcached-perf"
+EXP_NAME="memcached-flame"
 
 # Mutilate workload parameters approximating Twitter cache trace characteristics:
 #   - Zipfian theta 0.99: heavy key skew observed in Twitter cluster traces
@@ -203,6 +203,15 @@ run() {
 	local bench_extra=""
 	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
+	# -Q reserves a slice of the master's own aggregate QPS share for its
+	# sampling connections. With zero agents attached, the master carries
+	# the entire target load itself -- an unconditional -Q would clamp its
+	# own achieved rate down to just that reserved slice, since nothing
+	# else is there to carry the rest. Only meaningful once other drivers
+	# (agents) exist to carry the remainder.
+	local measure_qps_flag=""
+	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
+
 	for system in "upcall" "baseline"; do
 		local initrd="$base/memcached-${system}-initrd.cpio.gz"
 		if [ "$system" == "baseline" ]; then
@@ -242,35 +251,25 @@ run() {
 
 				if [ "$load_ret" -eq "0" ]; then
 					# Start perf record on the target for the duration of the benchmark.
-					# --call-graph dwarf captures full stacks without requiring frame pointers.
-					$target_ssh "perf record -F 99 --call-graph dwarf -p \$(pgrep memcached) -o /tmp/perf-${system}.data" &
-					local perf_ssh_pid=$!
-					sleep 2
+					local perf_ssh_pid
+					perf_ssh_pid=$(perf_record_start "$target_ssh" '$(pgrep memcached)' "/tmp/perf-${system}.data")
 
-					# A bare "-q $TARGET_QPS" was tried and measured on real
-					# hardware: with 16 real agents attached, it topped out
-					# around 85-97K QPS (op_q pinned at 1.0 -- effectively no
-					# concurrency), nowhere near the target. --scan=Q:Q:1 (a
-					# degenerate single-point scan) drives the exact same
-					# target QPS through mutilate's --scan code path instead
-					# of the plain -q path -- this is the mechanism
-					# memcached.sh actually validated on real hardware this
-					# session (~99% of target reached at matching driver
-					# settings), so it's the path with real evidence behind
-					# it, not the one that just failed. Trade-off: --scan
-					# doesn't support --save (mutilate skips writing raw
-					# per-request samples in scan mode), so no
-					# mutilate-${system}.stats file -- cdf-comparison.pdf in
-					# plot() no longer has data to read. Not touched here
-					# since the flamegraph (perf-${system}.data) doesn't
-					# depend on it.
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 64 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$TARGET_QPS:$TARGET_QPS:1 > /tmp/mutilate-${system}.out 2>&1"
+					# A bare "-q $TARGET_QPS -d 64" was tried and measured on
+					# real hardware: with 16 real agents attached, it topped
+					# out around 85-97K QPS (op_q pinned at 1.0 -- effectively
+					# no concurrency), nowhere near the target -- the same -d
+					# 64 open-loop-depth value that also caused a real agent
+					# segfault in memcached-cotenant.sh (fixed there via -d
+					# 8). Switching to -d 8 here too resolves the -q
+					# throughput cap, without giving up --save (--scan, the
+					# earlier workaround, doesn't support --save, so
+					# mutilate-${system}.stats was never written and
+					# cdf-comparison.pdf in plot() always found "no data").
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
 
 					# Signal perf to stop and finalize the output file.
-					$target_ssh "pkill -INT perf" || true
-					wait $perf_ssh_pid 2>/dev/null || true
-					sleep 3
+					perf_stop "$target_ssh" "$perf_ssh_pid"
 				else
 					fin=$load_ret
 				fi
@@ -292,6 +291,14 @@ run() {
 					"mutilate-${system}.out"
 				fin=$?
 			fi
+			if [ "$fin" -eq "0" ]; then
+				sshpass -p root scp \
+					-o StrictHostKeyChecking=no \
+					-o UserKnownHostsFile=/dev/null \
+					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
+					"mutilate-${system}.stats"
+				fin=$?
+			fi
 
 			sleep 5
 			cleanup "$node_target"
@@ -309,18 +316,8 @@ plot() {
 	script=$(realpath exp-runners/$EXP_NAME/plot.py)
 	RUNNER_DIR=$(realpath exp-runners/$EXP_NAME)
 
-	# Locate or fetch the FlameGraph scripts.
 	local flamegraph_dir
-	for candidate in ${RUNNER_DIR}/FlameGraph ~/FlameGraph /usr/share/flamegraph; do
-		if [ -x "${candidate}/flamegraph.pl" ]; then
-			flamegraph_dir="$candidate"
-			break
-		fi
-	done
-	if [ -z "$flamegraph_dir" ]; then
-		git clone --depth 1 https://github.com/brendangregg/FlameGraph ${RUNNER_DIR}/FlameGraph
-		flamegraph_dir="${RUNNER_DIR}/FlameGraph"
-	fi
+	flamegraph_dir=$(flamegraph_tool_path "$RUNNER_DIR")
 
 	local vmlinux
 	vmlinux=$(realpath build/vmlinux)
@@ -334,19 +331,9 @@ plot() {
 			echo "WARNING: perf-${system}.data not found, skipping" >&2
 			continue
 		fi
-		# --symfs alone doesn't correctly resolve userspace symbols for this
-		# PIE binary (perf can't compute the right load-bias from a bare
-		# path lookup) -- it shows up as an unresolved "[memcached]" block
-		# instead of real function names. Registering the binary in perf's
-		# build-id cache (keyed by build-id, so no collision between the
-		# baseline/upcall binaries) lets perf resolve it correctly instead.
-		perf buildid-cache -a "${symfs_base}/symfs-${system}/usr/bin/memcached"
-		perf script -i "perf-${system}.data" --vmlinux "$vmlinux" | \
-			"${flamegraph_dir}/stackcollapse-perf.pl" | \
-			"${flamegraph_dir}/flamegraph.pl" \
-				--title "memcached ${system}" \
-				--width 1600 \
-				> "flamegraph-${system}.svg"
+		flamegraph_render "perf-${system}.data" "$vmlinux" \
+			"${symfs_base}/symfs-${system}/usr/bin/memcached" \
+			"flamegraph-${system}.svg" "memcached ${system}" "$flamegraph_dir"
 		echo "wrote flamegraph-${system}.svg"
 	done
 

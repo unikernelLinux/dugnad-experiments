@@ -16,6 +16,7 @@ NUM_DRIVERS=${7:-1}
 
 source common/baremetal-runner.sh
 source common/esi-lease.sh
+source common/perf.sh
 
 source config.sh
 source exp-runners/$EXP/$EXP.sh

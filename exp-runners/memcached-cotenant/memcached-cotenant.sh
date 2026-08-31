@@ -92,7 +92,7 @@ MC_PORT_B=11212
 # the halving below still applies) if two nodes per instance isn't enough
 # load once this is running for real.
 # Driver machines are Dell FC430s (20 cores) -- matches memcached.sh/
-# memcached-perf.sh's sizing, oversubscribing threads past the core count
+# memcached-flame.sh's sizing, oversubscribing threads past the core count
 # doesn't help.
 DRIVER_THREADS=20
 DRIVER_CONNS=8
