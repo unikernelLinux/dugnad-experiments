@@ -7,7 +7,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
-from perfstat import parse_perfstat_tsv, compute_ipc  # noqa: E402
+from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
 SYSTEMS = ['baseline', 'upcall']
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
@@ -22,12 +22,12 @@ EVENTS = [
 
 counters = {}
 for system in SYSTEMS:
-    path = f'perfstat-{system}.tsv'
+    path = f'perfstat-{system}.csv'
     if not os.path.exists(path):
         print(f'no perfstat file found for {system}, skipping')
         continue
     print(f'loading {path} …', flush=True)
-    counters[system] = parse_perfstat_tsv(path)
+    counters[system] = parse_perfstat_csv(path)
 
 if not counters:
     print('no data found')

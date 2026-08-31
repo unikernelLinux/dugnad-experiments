@@ -1,50 +1,32 @@
-"""Shared `perf stat -x <tab>` output parsing, used by the perf-counter
+"""Shared `perf stat -x,` output parsing, used by the perf-counter
 exp-runners' plot.py (memcached-perf, memcached-cotenant-perf).
 """
 
 import math
-import re
 
-# perf event names (cycles, task-clock, LLC-load-misses, ...) look like
-# this; used to locate the event-name column by content rather than a
-# fixed index, since the exact column count in `perf stat -x` output can
-# vary (e.g. with/without a run-time-percentage column).
-_EVENT_NAME_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$')
+import pandas as pd
+
+# perf's CSV layout is value,unit,event,time_enabled_ns,pct_running -- but
+# perf appends extra trailing metric-annotation fields on some rows (e.g.
+# an auto-computed "insn per cycle" when both cycles and instructions are
+# requested), so rows are ragged. A generous fixed column budget (never
+# actually filled) lets pandas read the file without erroring on "too many
+# fields" on those rows, without hand-parsing the line ourselves.
+_MAX_COLUMNS = 20
 
 
-def parse_perfstat_tsv(path):
-    """Parses a `perf stat -e ... -x <tab> -o path` output file into
-    {event_name: value_or_nan}. Value is nan for a `<not counted>` or
-    `<not supported>` row (event unavailable on this CPU) rather than a
-    missing dict entry, so downstream code can plot every requested
-    counter without a KeyError.
+def parse_perfstat_csv(path):
+    """Parses a `perf stat -e ... -x, -o path` output file into
+    {event_name: value_or_nan}. pandas' to_numeric coercion turns a
+    `<not counted>`/`<not supported>` value (event unavailable on this
+    CPU) into NaN automatically, so downstream code can plot every
+    requested counter without a KeyError.
     """
-    counters = {}
-    with open(path) as f:
-        for line in f:
-            line = line.rstrip('\n')
-            if not line or line.startswith('#'):
-                continue
-            fields = line.split('\t')
-            raw_value = fields[0].strip()
-
-            event = None
-            for field in fields[1:]:
-                field = field.strip()
-                if field and not field.endswith('%') and _EVENT_NAME_RE.match(field):
-                    event = field
-                    break
-            if event is None:
-                continue
-
-            if raw_value in ('<not counted>', '<not supported>'):
-                counters[event] = math.nan
-                continue
-            try:
-                counters[event] = float(raw_value.replace(',', ''))
-            except ValueError:
-                counters[event] = math.nan
-    return counters
+    df = pd.read_csv(path, header=None, comment='#', engine='python',
+                      names=range(_MAX_COLUMNS), dtype=str)
+    value = pd.to_numeric(df[0], errors='coerce')
+    event = df[2].str.strip()
+    return dict(zip(event, value))
 
 
 def compute_ipc(counters):

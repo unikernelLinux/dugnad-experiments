@@ -23,15 +23,16 @@ perf_record_start() {
 # perf_stat_start target_ssh events pid outfile
 #
 # Same shape as perf_record_start, but runs `perf stat -e $events`
-# instead of `perf record`. -x <tab> produces the machine-parseable
-# tab-separated format common/perfstat.py's parse_perfstat_tsv() expects
-# -- the tab is expanded locally (not sent as the literal two-character
-# sequence $'\t') so it doesn't depend on the remote shell supporting
-# ANSI-C quoting.
+# instead of `perf record`. -x, produces the machine-parseable
+# comma-separated format common/perfstat.py's parse_perfstat_csv()
+# expects (perf's own documented example for --field-separator) --
+# also avoids shipping a literal tab character through the ssh command
+# string, which hung perf on real hardware (root cause not fully
+# isolated, but the plain comma form needs no embedded-whitespace
+# quoting at all).
 perf_stat_start() {
 	local target_ssh=$1 events=$2 pid=$3 outfile=$4
-	local sep=$'\t'
-	$target_ssh "perf stat -e $events -p $pid -x '$sep' -o $outfile" &
+	$target_ssh "perf stat -e $events -p $pid -x, -o $outfile" &
 	local ssh_pid=$!
 	sleep 2
 	echo "$ssh_pid"

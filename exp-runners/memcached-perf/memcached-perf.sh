@@ -264,7 +264,7 @@ run() {
 					# benchmark, counting PERF_EVENTS on the memcached process.
 					local perfstat_ssh_pid
 					perfstat_ssh_pid=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						'$(pgrep memcached)' "/tmp/perfstat-${system}.tsv")
+						'$(pgrep memcached)' "/tmp/perfstat-${system}.csv")
 
 					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
@@ -280,8 +280,8 @@ run() {
 				sshpass -p root scp \
 					-o StrictHostKeyChecking=no \
 					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perfstat-${system}.tsv" \
-					"perfstat-${system}.tsv"
+					"root@${target_ip}:/tmp/perfstat-${system}.csv" \
+					"perfstat-${system}.csv"
 				fin=$?
 			fi
 			if [ "$fin" -eq "0" ]; then

@@ -298,9 +298,9 @@ run() {
 					# with a single pkill.
 					local perfstat_ssh_pid_a perfstat_ssh_pid_b
 					perfstat_ssh_pid_a=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						"$pid_a" "/tmp/perfstat-${system}-a.tsv")
+						"$pid_a" "/tmp/perfstat-${system}-a.csv")
 					perfstat_ssh_pid_b=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						"$pid_b" "/tmp/perfstat-${system}-b.tsv")
+						"$pid_b" "/tmp/perfstat-${system}-b.csv")
 
 					# Two independent, concurrent mutilate runs — one per
 					# instance/port — so each reports its own throughput
@@ -350,16 +350,16 @@ run() {
 				sshpass -p root scp \
 					-o StrictHostKeyChecking=no \
 					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perfstat-${system}-a.tsv" \
-					"perfstat-${system}-a.tsv"
+					"root@${target_ip}:/tmp/perfstat-${system}-a.csv" \
+					"perfstat-${system}-a.csv"
 				fin=$?
 			fi
 			if [ "$fin" -eq "0" ]; then
 				sshpass -p root scp \
 					-o StrictHostKeyChecking=no \
 					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perfstat-${system}-b.tsv" \
-					"perfstat-${system}-b.tsv"
+					"root@${target_ip}:/tmp/perfstat-${system}-b.csv" \
+					"perfstat-${system}-b.csv"
 				fin=$?
 			fi
 
