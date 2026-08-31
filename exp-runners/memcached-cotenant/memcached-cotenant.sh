@@ -15,7 +15,10 @@ EXP_NAME="memcached-cotenant"
 # The first three all boot the same baseline image; only "upcall" boots the
 # upcall image, so the image dimension (baseline/upcall) and the CPU-mode
 # dimension (static/shared/cgroup/none) are independent.
-SYSTEMS=("baseline-static" "baseline-shared" "baseline-cgroup" "upcall")
+# TEMPORARY: baselines disabled for faster upcall-only iteration -- restore
+# to ("baseline-static" "baseline-shared" "baseline-cgroup" "upcall") before
+# trusting any cross-system comparison again.
+SYSTEMS=("upcall")
 declare -A SYSTEM_IMAGE=(
 	["baseline-static"]="baseline"
 	["baseline-shared"]="baseline"
@@ -40,18 +43,41 @@ KEYSIZE="fb_key"
 VALUESIZE="fb_value"
 IADIST="fb_ia"
 
-# The load-varying mutilate build (cherry-picked from
-# https://github.com/awadyn/mutilate, see memory for which commits) steps
-# each connection's target QPS up/down every OSC_STEP_SECONDS, flipping
-# direction every OSC_HALF_PERIOD seconds -- a bounded triangle-wave
-# oscillation, not the unbounded doubling at that fork's current tip. These
-# two values MUST match whatever is actually hardcoded in the mutilate
-# build in use (there's no CLI flag for it) -- update both together.
-OSC_HALF_PERIOD=60
-OSC_FULL_PERIOD=$((OSC_HALF_PERIOD * 2))
+# Baseline target QPS (-q) for each instance's master. Must be nonzero or
+# lambda=0 disables the GPareto interarrival dist entirely (see Connection
+# ctor), breaking the live "add" shape-delta mechanism below.
+TARGET_QPS=1500000
 
-# Long enough to show several full oscillation cycles, not just one ramp.
-BENCH_TIME=$((OSC_FULL_PERIOD * 4))
+# Time-varying load via the mutilate `variable-load` branch's monloop
+# console: each agent reads "add <shape_delta>\n" from stdin and applies it
+# to its connections' GPareto interarrival shape. See oscillate() below.
+# B is phase-shifted from A by a quarter period (not pure anti-phase), so
+# both instances are sometimes peaking/idle together, not just opposite.
+#
+# SHAPE_DELTA is NOT calibrated for QPS-swing magnitude (TODO(calibration):
+# drive one agent by hand, watch `display`'s output). It IS bounded by a
+# real constraint: GPareto has no finite mean for shape >= 1 (confirmed
+# 2026-08-29 -- this caused a ~15-30x A-vs-B throughput asymmetry on real
+# hardware). fb_ia's baseline shape is 0.154971; SHAPE_DELTA=0.075 x
+# SHAPE_HALF_PERIOD_STEPS=6 keeps cumulative shape in ~[-0.30, 0.60].
+SHAPE_DELTA=0.075
+SHAPE_INTERVAL=10
+SHAPE_HALF_PERIOD_STEPS=6
+
+# Steps B lags behind A (quarter period).
+PHASE_OFFSET_STEPS=$((SHAPE_HALF_PERIOD_STEPS / 2))
+
+# Long enough for several full oscillation cycles.
+BENCH_TIME=$((SHAPE_INTERVAL * SHAPE_HALF_PERIOD_STEPS * 2 * 4))
+
+# Whole number of up-down cycles fitting in BENCH_TIME, so cumulative shape
+# returns to baseline each iteration (agents persist across iterations).
+SHAPE_CYCLE_STEPS=$((SHAPE_HALF_PERIOD_STEPS * 2))
+SHAPE_TOTAL_STEPS=$(( (BENCH_TIME / SHAPE_INTERVAL / SHAPE_CYCLE_STEPS) * SHAPE_CYCLE_STEPS ))
+
+# Sample interval (s) for cpu-sample.sh: per-instance CPU time and real
+# request counts (memcached's own "stats" cmd_get+cmd_set) on the target.
+CPU_SAMPLE_INTERVAL=2
 
 ITERS="1 2 3"
 
@@ -74,7 +100,15 @@ DRIVER_CONNS=8
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/driver"
 
-TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384"
+# numa_balancing=disable: automatic NUMA balancing's periodic per-thread
+# page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
+# pileup under a many-threaded server (memcached, 20+ threads) taking a very
+# high packet rate -- confirmed via soft-lockup traces (multiple CPUs stuck
+# across task_numa_work/change_protection, the TLB-shootdown IPI wait, and
+# unrelated socket-wait-queue/TCP paths that got caught behind it) on a real
+# hung run, 2026-08-28. Not an upcall issue -- none of the stuck CPUs were
+# executing upcall code. Disabling it removes the trigger entirely.
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
 build() {
@@ -184,7 +218,10 @@ target_boot_args() {
 _pty_send() {
 	local console=$1 log=$2 cmd=$3 marker=$4 timeout=${5:-120}
 	printf '%s\necho %s_$?\n' "$cmd" "$marker" > "$console"
-	timeout "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
+	# -f/--foreground: keeps the wrapped command in this script's process
+	# group instead of timeout's default isolated one, so Ctrl-C at the
+	# terminal actually reaches it instead of being silently swallowed.
+	timeout -f "$timeout" bash -c "(tail -F --lines=0 '$log' &) | grep -q '${marker}_0'"
 }
 
 # _core_groups target_ssh half_physical -> sets COREGROUP_A / COREGROUP_B
@@ -245,6 +282,12 @@ run() {
 
 	local target_ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${target_ip}"
 
+	# Resolved before the pushd below changes cwd -- same pattern plot()
+	# uses for plot.py.
+	local cpu_sample_script core_sample_script
+	cpu_sample_script=$(realpath exp-runners/$EXP_NAME/cpu-sample.sh)
+	core_sample_script=$(realpath exp-runners/$EXP_NAME/core-sample.sh)
+
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
 
@@ -257,20 +300,106 @@ run() {
 	local master_ip_a="${ips_a[0]}"
 	local master_ip_b="${ips_b[0]}"
 
-	# Start a persistent agent on every non-master driver in both
-	# sub-clusters. All drivers are already leased and booted by run-one.sh
-	# before run() is called.
+	# Persistent per-agent FIFO + backgrounded ssh (not nohup'd -- monloop
+	# needs a live stdin for "add"/"display"). ctl_fds_a[idx]/ctl_ssh_pids_a
+	# etc are indexed by idx = driver-array-position - 1 (index 0 = master).
 	local agent_flags_a="" agent_flags_b=""
+	local ctl_fds_a=() ctl_fds_b=() ctl_fifos_a=() ctl_fifos_b=() ctl_ssh_pids_a=() ctl_ssh_pids_b=()
+
+	# Starts/restarts one agent at (sub, idx) -> ip, closing its old fd first
+	# if any. Used for initial startup and for replacing a crashed agent.
+	_start_agent() {
+		local sub=$1 idx=$2 ip=$3
+		local fifo="ctl-${sub}-${idx}"
+		local -n fds="ctl_fds_${sub}" pids="ctl_ssh_pids_${sub}" fifos="ctl_fifos_${sub}"
+		if [ -n "${fds[$idx]:-}" ]; then
+			local fd=${fds[$idx]}
+			exec {fd}>&- 2>/dev/null
+		fi
+		rm -f "$fifo"
+		mkfifo "$fifo"
+		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ip} \
+			"ulimit -n 65536; mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
+			< "$fifo" &
+		pids[$idx]=$!
+		exec {fd}> "$fifo"
+		fds[$idx]=$fd
+		fifos[$idx]=$fifo
+	}
+
+	# Restarts any agent whose local ssh reader has died (e.g. a crashed
+	# mutilate agent) -- called at the top of every iteration attempt so a
+	# crash invalidates/retries that run without permanently losing a driver.
+	_replace_dead_agents() {
+		for ((i = 0; i < ${#ctl_ssh_pids_a[@]}; i++)); do
+			kill -0 "${ctl_ssh_pids_a[$i]}" 2>/dev/null ||
+				_start_agent a "$i" "${ips_a[$((i + 1))]}"
+		done
+		for ((i = 0; i < ${#ctl_ssh_pids_b[@]}; i++)); do
+			kill -0 "${ctl_ssh_pids_b[$i]}" 2>/dev/null ||
+				_start_agent b "$i" "${ips_b[$((i + 1))]}"
+		done
+	}
+
 	for ((i = 1; i < ${#drivers_a[@]}; i++)); do
-		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ips_a[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+		_start_agent a $((i - 1)) "${ips_a[$i]}"
 		agent_flags_a+=" -a ${ips_a[$i]}"
 	done
 	for ((i = 1; i < ${#drivers_b[@]}; i++)); do
-		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ips_b[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+		_start_agent b $((i - 1)) "${ips_b[$i]}"
 		agent_flags_b+=" -a ${ips_b[$i]}"
 	done
+
+	# Closes every control fd, kills the backgrounded ssh-to-agent
+	# processes, and removes the fifo files.
+	_cleanup_agent_control() {
+		for fd in "${ctl_fds_a[@]}" "${ctl_fds_b[@]}"; do
+			exec {fd}>&- 2>/dev/null
+		done
+		for pid in "${ctl_ssh_pids_a[@]}" "${ctl_ssh_pids_b[@]}"; do
+			kill "$pid" 2>/dev/null
+		done
+		rm -f "${ctl_fifos_a[@]}" "${ctl_fifos_b[@]}"
+	}
+
+	# Direction (+1/-1) of the square wave at step index s -- s=0 is the
+	# start of an up-ramp, direction flips every SHAPE_HALF_PERIOD_STEPS.
+	# Negative s (used to look up B's phase-shifted position before step 0)
+	# wraps via a shifted modulo rather than bash's truncating "%", which
+	# would otherwise give the wrong half-period for negative s.
+	_dir_at() {
+		local s=$1
+		local m=$(( ((s % SHAPE_CYCLE_STEPS) + SHAPE_CYCLE_STEPS) % SHAPE_CYCLE_STEPS ))
+		if [ "$((m / SHAPE_HALF_PERIOD_STEPS))" -eq 0 ]; then echo 1; else echo -1; fi
+	}
+
+	# Sends each sub-cluster's agents an "add" step per tick: A follows the
+	# square wave directly, B follows the same wave but PHASE_OFFSET_STEPS
+	# behind (see the design note above SHAPE_DELTA). The caller starts this
+	# in the background right before each iteration's timed benchmark calls
+	# and waits for it to finish alongside them -- SHAPE_TOTAL_STEPS is
+	# sized so it naturally completes within BENCH_TIME at net-zero
+	# cumulative shift for both A and B (a phase-shifted copy of a
+	# sum-zero-per-period wave still sums to zero over whole periods; see
+	# the constant's definition for why that matters).
+	oscillate() {
+		local step=0
+		while [ "$step" -lt "$SHAPE_TOTAL_STEPS" ]; do
+			sleep "$SHAPE_INTERVAL"
+			local dir_a dir_b delta_a delta_b
+			dir_a=$(_dir_at "$step")
+			dir_b=$(_dir_at $((step - PHASE_OFFSET_STEPS)))
+			# SHAPE_DELTA is fractional (must be, now that the shape=1
+			# correctness boundary rules out integer-only steps -- see
+			# SHAPE_DELTA's definition) -- bash's $(( )) is integer-only,
+			# so the multiply has to happen outside it.
+			delta_a=$(awk -v d="$dir_a" -v s="$SHAPE_DELTA" 'BEGIN{printf "%.6f", d*s}')
+			delta_b=$(awk -v d="$dir_b" -v s="$SHAPE_DELTA" 'BEGIN{printf "%.6f", d*s}')
+			for fd in "${ctl_fds_a[@]}"; do echo "add $delta_a" >&$fd; done
+			for fd in "${ctl_fds_b[@]}"; do echo "add $delta_b" >&$fd; done
+			step=$((step + 1))
+		done
+	}
 
 	local ssh_a="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip_a}"
 	local ssh_b="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip_b}"
@@ -297,10 +426,13 @@ run() {
 					"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
 					echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 					echo "FATAL: $node_target failed to reboot for system=$system iter=$iter after booting successfully before -- likely hardware failure, aborting." >&2
+					_cleanup_agent_control
 					for d in "${drivers_a[@]}" "${drivers_b[@]}"; do cleanup "$d"; done
 					popd
 					exit 1
 				fi
+
+				_replace_dead_agents
 
 				local target_console="console-$node_target"
 				local target_log="boot-$node_target.log"
@@ -323,10 +455,25 @@ run() {
 				if [ "$mc_ret" -ne "0" ]; then
 					fin=$mc_ret
 				else
+					# Needed regardless of cpu_mode now -- also used below to
+					# point cpu-sample.sh (CPU-allocation-over-time
+					# instrumentation) at the right processes.
+					local pid_a pid_b
+					pid_a=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_A}'")
+					pid_b=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_B}'")
+
+					# The target reboots every iteration (see the boot call
+					# above), so cpu-sample.sh has to be re-copied fresh each
+					# time too -- nothing scp'd to the target persists across
+					# a reboot.
+					sshpass -p root scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+						"$cpu_sample_script" "root@${target_ip}:/tmp/cpu-sample.sh"
+					if [ "$system" == "upcall" ]; then
+						sshpass -p root scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+							"$core_sample_script" "root@${target_ip}:/tmp/core-sample.sh"
+					fi
+
 					if [ "$cpu_mode" == "cgroup" ]; then
-						local pid_a pid_b
-						pid_a=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_A}'")
-						pid_b=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_B}'")
 						$target_ssh "mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null; \
 							echo +cpu > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; \
 							mkdir -p /sys/fs/cgroup/mc0 /sys/fs/cgroup/mc1; \
@@ -351,19 +498,49 @@ run() {
 						# servers would aggregate stats and hide whether one
 						# instance's load is affecting the other, which is
 						# the whole point of this experiment.
-						# Instance B's oscillation starts OSC_HALF_PERIOD seconds
-						# after A's, putting the two sub-clusters in anti-phase
-						# (A ramping up while B ramps down, and vice versa) --
-						# see OSC_HALF_PERIOD's definition for why this alone
-						# is enough without any new mutilate flag.
-						$ssh_b "sleep $OSC_HALF_PERIOD; ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -D 4 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-b.stats > /tmp/mutilate-${system}-${iter}-b.out 2>&1" &
+						#
+						# The phase-shifted oscillation between A and B comes
+						# from oscillate() sending "add" steps to each
+						# sub-cluster's agents -- start it right before the
+						# timed benchmark calls and wait for it alongside them.
+						#
+						# -D bounds the master's own open-loop request depth.
+						# -d also sets every AGENT's depth: prep_agent() ships
+						# the master's options.depth to agents before applying
+						# -D's override (mutilate.cc ~342 vs ~376). -d 8 is a
+						# conservative, unverified value -- -d 64 segfaulted
+						# an agent on real hardware; root cause not found.
+						oscillate &
+						local osc_pid=$!
+
+						# Also polls each instance's real cmd_get+cmd_set via
+						# its memcached "stats" response -- ground truth,
+						# unlike the .stats files (master's -Q side channel
+						# only). See cpu-sample.sh.
+						$target_ssh "nohup bash /tmp/cpu-sample.sh $pid_a $pid_b $MC_PORT_A $MC_PORT_B $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/cpu-${system}-${iter}.stats 2>&1 &"
+
+						# Per-core upcall manager ownership over time -- only
+						# meaningful under upcall. mgr ids reset on reboot and
+						# A launches before B, so lower id = A (see core-sample.sh).
+						if [ "$system" == "upcall" ]; then
+							$target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; nohup bash /tmp/core-sample.sh $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/core-${iter}.stats 2>&1 &"
+						fi
+
+						$ssh_b "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-b.stats > /tmp/mutilate-${system}-${iter}-b.out 2>&1" &
 						local bench_b_pid=$!
 
-						$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -D 4 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-a.stats > /tmp/mutilate-${system}-${iter}-a.out 2>&1"
+						$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-a.stats > /tmp/mutilate-${system}-${iter}-a.out 2>&1"
 						local fin_a=$?
 
 						wait $bench_b_pid
 						local fin_b=$?
+
+						kill "$osc_pid" 2>/dev/null
+						wait "$osc_pid" 2>/dev/null
+						$target_ssh "pkill -f cpu-${system}-${iter}.stats" 2>/dev/null
+						if [ "$system" == "upcall" ]; then
+							$target_ssh "pkill -f core-${iter}.stats" 2>/dev/null
+						fi
 
 						fin=$fin_a
 						[ "$fin" -eq "0" ] && fin=$fin_b
@@ -394,6 +571,22 @@ run() {
 						[ "$fin" -ne "0" ] && break
 					done
 				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${target_ip}:/tmp/cpu-${system}-${iter}.stats" \
+						"cpu-${system}-${iter}.stats"
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${target_ip}:/tmp/core-${iter}.stats" \
+						"core-${iter}.stats"
+					fin=$?
+				fi
 
 				sleep 5
 				cleanup "$node_target"
@@ -401,6 +594,7 @@ run() {
 		done
 	done
 
+	_cleanup_agent_control
 	for d in "${drivers_a[@]}" "${drivers_b[@]}"; do
 		cleanup "$d"
 	done
