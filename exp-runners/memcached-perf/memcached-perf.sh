@@ -28,7 +28,13 @@ DRIVER_CONNS=8
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/driver"
 
-TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0"
+# numa_balancing=disable: automatic NUMA balancing's periodic per-thread
+# page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
+# pileup under a many-threaded server (memcached, 20+ threads) taking a very
+# high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
+# a sibling experiment sharing this same target config, 2026-08-28. Not an
+# upcall issue -- none of the stuck CPUs were executing upcall code.
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20"
 
 build() {
