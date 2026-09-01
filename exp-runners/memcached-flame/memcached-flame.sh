@@ -252,7 +252,7 @@ run() {
 				if [ "$load_ret" -eq "0" ]; then
 					# Start perf record on the target for the duration of the benchmark.
 					local perf_ssh_pid
-					perf_ssh_pid=$(perf_record_start "$target_ssh" '$(pgrep memcached)' "/tmp/perf-${system}.data")
+					perf_record_start perf_ssh_pid "$target_ssh" '$(pgrep memcached)' "/tmp/perf-${system}.data"
 
 					# A bare "-q $TARGET_QPS -d 64" was tried and measured on
 					# real hardware: with 16 real agents attached, it topped

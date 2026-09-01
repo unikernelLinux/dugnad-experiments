@@ -8,6 +8,16 @@ EXP_NAME="memcached-cotenant-perf"
 # load (no oscillation -- see memcached-cotenant.sh for the time-varying-load
 # version). "Saturated" here means both instances driven at a fixed high
 # target QPS throughout, not a live-adjusted shape.
+#
+# "baseline" here means memcached-cotenant.sh's baseline-cgroup mode --
+# unpinned, but each instance capped via cgroup v2 cpu.max to half the
+# machine's aggregate CPU-time budget -- the best-performing of that
+# script's three non-upcall CPU-allocation baselines (static/shared/
+# cgroup), per the user, 2026-09-01. An unpartitioned "shared" baseline
+# (both instances given every core, no cgroup, just left to fight over
+# CPU time via CFS) isn't a real comparison against upcall's actual job
+# (redistributing CPU between the two instances) -- it has no
+# partitioning to redistribute away from.
 SYSTEMS=("baseline" "upcall")
 
 KEYSPACE=500000
@@ -39,7 +49,14 @@ MC_PORT_B=11212
 # experiments are directly comparable; not shared as a common/ constant
 # since it's a single line, and the real shared logic (capture/parse) is
 # already centralized via common/perf.sh and common/perfstat.py.
-PERF_EVENTS="cycles,instructions,task-clock,context-switches,cpu-migrations,page-faults,LLC-load-misses,L1-dcache-load-misses,dTLB-load-misses,stalled-cycles-frontend,stalled-cycles-backend"
+#
+# stalled-cycles-frontend/stalled-cycles-backend were tried (originally
+# alongside these, then in their own dedicated `perf stat` pass) but come
+# back `<not supported>` on this kernel/hardware regardless -- not a
+# counter-budget/multiplexing issue, the PMU/kernel just doesn't expose
+# them here, confirmed on real hardware 2026-09-01. Dropped rather than
+# kept as permanently-dead columns.
+PERF_EVENTS="cycles,instructions,task-clock,context-switches,cpu-migrations,page-faults,LLC-load-misses,L1-dcache-load-misses,dTLB-load-misses"
 
 # Mutilate cluster, split into two independent sub-clusters (one per
 # instance) so each gets its own master + agents: node-drivers/driver-ips
@@ -200,10 +217,15 @@ run() {
 	local total_logical_cpus
 	total_logical_cpus=$(echo "$node_json" | jq -r '.properties.cpus')
 	local server_threads=$(( total_logical_cpus / 2 ))
+	local half_physical=$(( server_threads / 2 ))
 	local node_mem_mb
 	node_mem_mb=$(echo "$node_json" | jq -r '.properties.memory_mb')
 	local server_mem=$(( node_mem_mb * 80 / 100 ))
 	local instance_mem=$(( server_mem / 2 ))
+	# cpu.max quota is in units of logical-CPU-microseconds per 100000us
+	# period -- half the machine's aggregate logical-CPU budget, matching
+	# memcached-cotenant.sh's baseline-cgroup mode.
+	local cgroup_quota_us=$(( (total_logical_cpus / 2) * 100000 ))
 
 	echo "Target $node_target: ${total_logical_cpus} logical CPUs (${server_threads} physical), ${node_mem_mb} MB RAM"
 
@@ -248,8 +270,14 @@ run() {
 
 	for system in "${SYSTEMS[@]}"; do
 		local initrd="$base/memcached-${system}-initrd.cpio.gz"
-		local mc_args_a="-u root -t ${server_threads} -m ${instance_mem} -p ${MC_PORT_A}"
-		local mc_args_b="-u root -t ${server_threads} -m ${instance_mem} -p ${MC_PORT_B}"
+		# baseline runs at half_physical threads (matching
+		# memcached-cotenant.sh's baseline-cgroup mode, which pairs a
+		# reduced worker-thread count with the cgroup quota below); upcall
+		# needs no CPU config at all, so it keeps the full thread count.
+		local mc_threads=$server_threads
+		[ "$system" == "baseline" ] && mc_threads=$half_physical
+		local mc_args_a="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_A}"
+		local mc_args_b="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_B}"
 
 		local fin=1
 		while [ "$fin" != "0" ]; do
@@ -283,6 +311,16 @@ run() {
 				pid_a=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_A}'")
 				pid_b=$($target_ssh "pgrep -f 'memcached.*-p ${MC_PORT_B}'")
 
+				if [ "$system" == "baseline" ]; then
+					$target_ssh "mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null; \
+						echo +cpu > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; \
+						mkdir -p /sys/fs/cgroup/mc0 /sys/fs/cgroup/mc1; \
+						echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc0/cpu.max; \
+						echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc1/cpu.max; \
+						echo $pid_a > /sys/fs/cgroup/mc0/cgroup.procs; \
+						echo $pid_b > /sys/fs/cgroup/mc1/cgroup.procs"
+				fi
+
 				# Populate each instance's keyspace from its own master
 				# only (no agents attached, so it isn't redundantly
 				# reloaded on every agent).
@@ -297,10 +335,10 @@ run() {
 					# processes are literally named "perf" on the target)
 					# with a single pkill.
 					local perfstat_ssh_pid_a perfstat_ssh_pid_b
-					perfstat_ssh_pid_a=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						"$pid_a" "/tmp/perfstat-${system}-a.csv")
-					perfstat_ssh_pid_b=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						"$pid_b" "/tmp/perfstat-${system}-b.csv")
+					perf_stat_start perfstat_ssh_pid_a "$target_ssh" "$PERF_EVENTS" \
+						"$pid_a" "/tmp/perfstat-${system}-a.csv"
+					perf_stat_start perfstat_ssh_pid_b "$target_ssh" "$PERF_EVENTS" \
+						"$pid_b" "/tmp/perfstat-${system}-b.csv"
 
 					# Two independent, concurrent mutilate runs — one per
 					# instance/port — so each reports its own throughput

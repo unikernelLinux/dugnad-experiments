@@ -28,10 +28,16 @@ TARGET_QPS=2000000
 #   - L1-dcache-load-misses / dTLB-load-misses: L1/TLB are per-core
 #     regardless of LLC sharing, so these capture the smaller residual cost
 #     NOT covered by the LLC-locality guarantee above.
-#   - cycles/instructions/task-clock/context-switches/page-faults/
-#     stalled-cycles-frontend/stalled-cycles-backend: standard baseline
-#     counters for overall CPU efficiency (IPC, stall breakdown).
-PERF_EVENTS="cycles,instructions,task-clock,context-switches,cpu-migrations,page-faults,LLC-load-misses,L1-dcache-load-misses,dTLB-load-misses,stalled-cycles-frontend,stalled-cycles-backend"
+#   - cycles/instructions/task-clock/context-switches/page-faults: standard
+#     baseline counters for overall CPU efficiency (IPC, time accounting).
+#
+# stalled-cycles-frontend/stalled-cycles-backend were tried (originally
+# alongside these, then in their own dedicated `perf stat` pass) but come
+# back `<not supported>` on this kernel/hardware regardless -- not a
+# counter-budget/multiplexing issue, the PMU/kernel just doesn't expose
+# them here, confirmed on real hardware 2026-09-01. Dropped rather than
+# kept as permanently-dead columns.
+PERF_EVENTS="cycles,instructions,task-clock,context-switches,cpu-migrations,page-faults,LLC-load-misses,L1-dcache-load-misses,dTLB-load-misses"
 
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
@@ -263,8 +269,8 @@ run() {
 					# Start perf stat on the target for the duration of the
 					# benchmark, counting PERF_EVENTS on the memcached process.
 					local perfstat_ssh_pid
-					perfstat_ssh_pid=$(perf_stat_start "$target_ssh" "$PERF_EVENTS" \
-						'$(pgrep memcached)' "/tmp/perfstat-${system}.csv")
+					perf_stat_start perfstat_ssh_pid "$target_ssh" "$PERF_EVENTS" \
+						'$(pgrep memcached)' "/tmp/perfstat-${system}.csv"
 
 					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?

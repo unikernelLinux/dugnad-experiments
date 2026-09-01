@@ -5,48 +5,61 @@
 # common/esi-lease.sh, so these functions are available to every
 # exp-runner without any per-experiment sourcing.
 
-# perf_record_start target_ssh pid outfile
+# perf_record_start out_var target_ssh pid outfile
 #
 # Starts `perf record` on the target (via target_ssh, e.g.
 # "sshpass -p root ssh ... root@$target_ip") sampling the given pid,
 # backgrounded locally. --call-graph dwarf captures full stacks without
-# requiring frame pointers. Echoes the local ssh process's PID -- pass it
-# to perf_stop to wait for the remote perf to flush and exit.
+# requiring frame pointers. Writes the local ssh process's PID into
+# out_var (a nameref to a variable in the CALLER's shell) -- pass it to
+# perf_stop to wait for the remote perf to flush and exit.
+#
+# Must be called as a plain statement, e.g. `perf_record_start pid "$ssh"
+# ...`, never via `pid=$(perf_record_start ...)`: command substitution
+# runs the function in a subshell, and a background job started there is
+# (a) not a real child of the caller's shell once that subshell exits, so
+# perf_stop's later `wait "$ssh_pid"` silently fails instead of actually
+# waiting, and (b) inherits the subshell's stdout, which is the pipe
+# `$(...)` reads until EOF -- since perf keeps that pipe open for the
+# entire capture (until perf_stop's SIGINT, well after the benchmark
+# starts), the command substitution itself hangs. A nameref out-param
+# avoids both: the background job is started directly in the caller's own
+# shell, no subshell involved.
 perf_record_start() {
-	local target_ssh=$1 pid=$2 outfile=$3
-	$target_ssh "perf record -F 99 --call-graph dwarf -p $pid -o $outfile" &
-	local ssh_pid=$!
+	local -n _perf_record_start_out=$1
+	local target_ssh=$2 pid=$3 outfile=$4
+	$target_ssh "perf record -F 99 --call-graph dwarf -p $pid -o $outfile" >/dev/null 2>&1 &
+	_perf_record_start_out=$!
 	sleep 2
-	echo "$ssh_pid"
 }
 
-# perf_stat_start target_ssh events pid outfile
+# perf_stat_start out_var target_ssh events pid outfile
 #
-# Same shape as perf_record_start, but runs `perf stat -e $events`
-# instead of `perf record`. -x, produces the machine-parseable
-# comma-separated format common/perfstat.py's parse_perfstat_csv()
-# expects (perf's own documented example for --field-separator) --
-# also avoids shipping a literal tab character through the ssh command
-# string, which hung perf on real hardware (root cause not fully
-# isolated, but the plain comma form needs no embedded-whitespace
-# quoting at all).
+# Same shape as perf_record_start (see its comment for why out_var is a
+# nameref instead of an echoed/captured return value), but runs
+# `perf stat -e $events` instead of `perf record`. -x, produces the
+# machine-parseable comma-separated format common/perfstat.py's
+# parse_perfstat_csv() expects (perf's own documented example for
+# --field-separator).
 perf_stat_start() {
-	local target_ssh=$1 events=$2 pid=$3 outfile=$4
-	$target_ssh "perf stat -e $events -p $pid -x, -o $outfile" &
-	local ssh_pid=$!
+	local -n _perf_stat_start_out=$1
+	local target_ssh=$2 events=$3 pid=$4 outfile=$5
+	$target_ssh "perf stat -e $events -p $pid -x, -o $outfile" >/dev/null 2>&1 &
+	_perf_stat_start_out=$!
 	sleep 2
-	echo "$ssh_pid"
 }
 
 # perf_stop target_ssh ssh_pid...
 #
 # Signals every backgrounded `perf` process on the target to stop and
 # flush its output file, then waits for the local ssh process(es) that
-# were driving it. A single `pkill -INT perf` on the target stops every
-# perf process there at once, so this works unchanged whether one
-# perf_*_start call preceded it (single-app experiments) or two
-# (cotenant's concurrent per-instance captures, both literally named
-# "perf" on the target).
+# were driving it -- ssh_pid must have been captured directly in this
+# same shell (see perf_record_start/perf_stat_start's comments), not
+# through a subshell, or this wait is silently a no-op. A single
+# `pkill -INT perf` on the target stops every perf process there at
+# once, so this works unchanged whether one perf_*_start call preceded
+# it (single-app experiments) or two (cotenant's concurrent per-instance
+# captures, both literally named "perf" on the target).
 perf_stop() {
 	local target_ssh=$1
 	shift

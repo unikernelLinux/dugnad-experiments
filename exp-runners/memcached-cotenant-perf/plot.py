@@ -21,7 +21,6 @@ EVENTS = [
     'cycles', 'instructions', 'task-clock', 'context-switches',
     'cpu-migrations', 'page-faults', 'LLC-load-misses',
     'L1-dcache-load-misses', 'dTLB-load-misses',
-    'stalled-cycles-frontend', 'stalled-cycles-backend',
 ]
 
 counters = {}
@@ -38,9 +37,13 @@ if not counters:
     print('no data found')
 else:
     cols = [f'{s}-{i}' for s in SYSTEMS for i in INSTANCES]
-    print(f'{"event":<26}' + ''.join(f'{c:>16}' for c in cols))
+    print(f'{"event":<26}' + ' '.join(f'{c:>16}' for c in cols))
     for event in EVENTS:
-        row = ''.join(
+        # ' '.join (not ''.join) guarantees a separating space even when a
+        # value's comma-grouped width exceeds the column width (e.g. a
+        # multi-trillion cycles count aggregated across ~20 threads) --
+        # without it, adjacent columns run together with no visible gap.
+        row = ' '.join(
             f'{counters[(s, i)].get(event, float("nan")):>16,.0f}'
             if (s, i) in counters else f'{"n/a":>16}'
             for s in SYSTEMS for i in INSTANCES
