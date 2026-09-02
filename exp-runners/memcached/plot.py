@@ -42,20 +42,37 @@ for system in SYSTEMS:
         continue
 
     any_data = True
-    # Average across iterations at each target (requested) QPS point.
-    grouped = df.groupby('target')[['p99']].mean().sort_index()
+    # Mean/std of 'avg' and mean of 'p99' across the ITERS repeats at each
+    # target (requested) QPS point -- std is across iterations (run-to-run
+    # variability of the mean), not per-request latency variability within
+    # a run, since mutilate's --scan summary line carries no per-request
+    # std-dev column and --scan/--save are mutually exclusive (so raw
+    # per-request samples aren't available from this benchmark invocation).
+    grouped = df.groupby('target').agg(
+        avg_mean=('avg', 'mean'),
+        avg_std=('avg', 'std'),
+        p99_mean=('p99', 'mean'),
+    ).sort_index()
 
     color = COLORS[system]
-    ax_latency.plot(grouped.index / 1e6, grouped['p99'], marker='o',
-                     color=color, linestyle='-', linewidth=1.5,
-                     label=f'{system} p99 latency')
+    x = grouped.index / 1e6
+
+    ax_latency.plot(x, grouped['p99_mean'], marker='o', color=color,
+                     linestyle='-', linewidth=1.5, label=f'{system} p99 latency')
+    ax_latency.plot(x, grouped['avg_mean'], marker='s', color=color,
+                     linestyle='--', linewidth=1.5, alpha=0.8,
+                     label=f'{system} mean latency')
+    ax_latency.fill_between(x, grouped['avg_mean'] - grouped['avg_std'],
+                             grouped['avg_mean'] + grouped['avg_std'],
+                             color=color, alpha=0.15)
 
 if not any_data:
     print('no data found')
 else:
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
-    ax_latency.set_ylabel('p99 read latency (µs)')
-    ax_latency.set_title('Latency vs. requested load — baseline vs upcall')
+    ax_latency.set_ylabel('Read latency (µs)')
+    ax_latency.set_title('Latency vs. requested load — baseline vs upcall\n'
+                          '(mean ±1 std dev across iterations, and p99)')
     ax_latency.legend(fontsize='small')
 
     plt.tight_layout()
