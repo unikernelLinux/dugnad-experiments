@@ -49,6 +49,22 @@ perf_stat_start() {
 	sleep 2
 }
 
+# perf_sched_start out_var target_ssh outfile
+#
+# Same background-with-nameref shape as perf_stat_start (see its comment for
+# why out_var is a nameref, not a captured echo), but runs `perf sched record`
+# -- a system-wide capture of the scheduler tracepoints
+# (sched_switch/sched_wakeup/...) needed to reconstruct per-task wake-to-run
+# (run-queue) latency offline with `perf sched latency`/`timehist`. Stopped by
+# perf_stop (pkill -INT perf), same as the other captures.
+perf_sched_start() {
+	local -n _perf_sched_start_out=$1
+	local target_ssh=$2 outfile=$3
+	$target_ssh "perf sched record -o $outfile" >/dev/null 2>&1 &
+	_perf_sched_start_out=$!
+	sleep 2
+}
+
 # perf_stop target_ssh ssh_pid...
 #
 # Signals every backgrounded `perf` process on the target to stop and

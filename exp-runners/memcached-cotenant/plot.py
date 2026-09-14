@@ -20,16 +20,19 @@ TIME_BUCKET_SECONDS = 5
 # requested_qps_schedule()) for the demand panel.
 SHAPE_DELTA = 0.075
 SHAPE_INTERVAL = 10
-SHAPE_HALF_PERIOD_STEPS = 6
-SHAPE_CYCLE_STEPS = SHAPE_HALF_PERIOD_STEPS * 2
-PHASE_OFFSET_STEPS = SHAPE_HALF_PERIOD_STEPS // 2
-BENCH_TIME = SHAPE_INTERVAL * SHAPE_HALF_PERIOD_STEPS * 2 * 4
+SHAPE_RAMP_STEPS = 12
+SHAPE_DWELL_STEPS = 2
+SHAPE_CYCLE_STEPS = (SHAPE_RAMP_STEPS + SHAPE_DWELL_STEPS) * 2
+PHASE_OFFSET_STEPS = SHAPE_CYCLE_STEPS // 2  # anti-phase
+BENCH_TIME = SHAPE_INTERVAL * SHAPE_CYCLE_STEPS * 4
 
 # Mirrors memcached-cotenant.sh's -q/-Q values and fb_ia's own baseline shape
 # (Generator.cc: createFacebookIA() = GPareto(0, 16.0292, 0.154971) -- the
 # 16.0292 is irrelevant, GPareto::set_lambda() overwrites scale at
 # connection-construction time). Used only by requested_qps_schedule().
-TARGET_QPS = 1500000
+# TARGET_QPS is the wave's midpoint, calibrated so the peak lands near 1.5M
+# -- see memcached-cotenant.sh's TARGET_QPS comment for the derivation.
+TARGET_QPS = 980000
 MEASURE_QPS = 1000
 FB_IA_SHAPE = 0.154971
 
@@ -38,7 +41,7 @@ FB_IA_SHAPE = 0.154971
 # landed in memcached-cotenant.sh, using p99s of 228-458µs from an earlier,
 # depth-throttled run. Real load after that fix may look very different;
 # revisit this number once a post-fix run's numbers are in.
-SLO_US = 1000
+SLO_US = 1500
 
 # USER_HZ -- the units /proc/<pid>/stat's utime/stime fields are reported
 # in. Near-universal on Linux (kernel HZ can vary, USER_HZ effectively
@@ -76,24 +79,36 @@ def bucket_latency(df, agg='mean'):
     return grouped.mean()
 
 
-def _dir_at(s):
+def _wave_at(s):
+    # Recentered trapezoid (-H..+H, not a one-sided 0..2H pulse) so that
+    # phase-shifting it (for instance 'b') preserves the same peak/trough
+    # instead of sampling a different slice of a one-sided pulse -- see
+    # memcached-cotenant.sh's oscillate() for the full reasoning (and its
+    # priming-loop implementation of this same recentered wave via
+    # incremental "add" commands, since it can't just evaluate a closed
+    # form like this).
+    H = SHAPE_RAMP_STEPS * SHAPE_DELTA / 2
     m = s % SHAPE_CYCLE_STEPS
-    return 1 if (m // SHAPE_HALF_PERIOD_STEPS) == 0 else -1
+    if m < SHAPE_RAMP_STEPS:
+        return -H + m * SHAPE_DELTA
+    elif m < SHAPE_RAMP_STEPS + SHAPE_DWELL_STEPS:
+        return H
+    elif m < SHAPE_RAMP_STEPS * 2 + SHAPE_DWELL_STEPS:
+        return H - (m - SHAPE_RAMP_STEPS - SHAPE_DWELL_STEPS) * SHAPE_DELTA
+    return -H
 
 
 def shape_schedule(instance):
-    # Cumulative applied shape value as a step function over
-    # [0, BENCH_TIME), one point per SHAPE_INTERVAL tick -- instance 'b'
-    # lags instance 'a' by PHASE_OFFSET_STEPS, matching oscillate() in
-    # memcached-cotenant.sh.
+    # Applied shape value as a step function over [0, BENCH_TIME), one point
+    # per SHAPE_INTERVAL tick -- instance 'b' lags instance 'a' by
+    # PHASE_OFFSET_STEPS, matching oscillate() in memcached-cotenant.sh.
     lag = 0 if instance == 'a' else PHASE_OFFSET_STEPS
     total_steps = BENCH_TIME // SHAPE_INTERVAL
-    times, values = [0], [0]
-    cum = 0
+    times = [0]
+    values = [_wave_at(-lag)]
     for step in range(total_steps):
-        cum += _dir_at(step - lag) * SHAPE_DELTA
         times.append((step + 1) * SHAPE_INTERVAL)
-        values.append(cum)
+        values.append(_wave_at(step + 1 - lag))
     return times, values
 
 
@@ -149,7 +164,12 @@ def _bucket_rate_from_cpu_sample(system, col):
         rates.append(s.groupby(level=0).mean())
     if not rates:
         return None
-    return pd.concat(rates, axis=1).mean(axis=1)
+    # pd.concat(axis=1) doesn't sort the resulting index -- a bucket present
+    # in a later iteration's series but not the first gets appended at the
+    # end instead of inserted in order, which made ax.plot() draw a line
+    # back across the whole figure from the last real point to that
+    # out-of-place one (looked like a stray right-to-left line).
+    return pd.concat(rates, axis=1).mean(axis=1).sort_index()
 
 
 def bucket_cpu_cores(system, instance):
@@ -183,6 +203,78 @@ def load_all_iters(system, instance):
         print(f'loading {path} …', flush=True)
         frames.append(load_samples(path))
     return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def load_core_samples(it):
+    # core-{it}.stats: "T <t>" header, then per-CPU lines from
+    # core-sample.sh: "cpu N: free|mgr M[ (flag)]" (ownership) and
+    # "softirq N: S" (cumulative /proc/stat softirq jiffies for that CPU at
+    # the same snapshot) -- merged into one row per (t, cpu). Upcall-only.
+    path = f'core-{it}.stats'
+    if not os.path.exists(path):
+        return None
+    owners = {}
+    softirqs = {}
+    t = None
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip('\n')
+            if line.startswith('T '):
+                t = float(line.split()[1])
+            elif line.startswith('cpu '):
+                head, _, rest = line.partition(':')
+                cpu = int(head.split()[1])
+                rest = rest.strip()
+                owner = None if rest == 'free' else int(rest.split()[1])
+                owners[(t, cpu)] = owner
+            elif line.startswith('softirq '):
+                head, _, rest = line.partition(':')
+                cpu = int(head.split()[1])
+                softirqs[(t, cpu)] = float(rest.strip())
+    rows = [(t, cpu, owner, softirqs.get((t, cpu)))
+            for (t, cpu), owner in owners.items()]
+    return pd.DataFrame(rows, columns=['t', 'cpu', 'owner', 'softirq'])
+
+
+def _mgr_ab(df):
+    # Manager ids reset on target reboot and A always launches before B, so
+    # the lower id each iteration = instance a (same convention used
+    # throughout this file).
+    ids = sorted(df['owner'].dropna().unique())
+    if len(ids) > 2:
+        print(f'saw {len(ids)} manager ids {ids}, expected 2 -- a/b mapping may be wrong')
+    mgr_a = ids[0] if len(ids) > 0 else None
+    mgr_b = ids[1] if len(ids) > 1 else None
+    return mgr_a, mgr_b
+
+
+def bucket_softirq_cores(system):
+    # Per-instance cores'-worth of softirq (NIC RX/TX processing) time,
+    # attributed by whichever manager owned each CPU at each core-sample.sh
+    # snapshot. Not included in bucket_cpu_cores (memcached's own
+    # /proc/pid/stat utime+stime never counts softirq work) -- comparing the
+    # two checks whether "owns N cores but only shows M cores' worth of its
+    # own CPU time" is explained by softirq load on the cores it owns,
+    # rather than by memcached/upcall failing to actually use them.
+    if system != 'upcall':
+        return None, None
+    a_rates, b_rates = [], []
+    for it in ITERS:
+        df = load_core_samples(it)
+        if df is None or df['softirq'].isna().all():
+            continue
+        mgr_a, mgr_b = _mgr_ab(df)
+        df = df.sort_values(['cpu', 't']).copy()
+        df['rate'] = df.groupby('cpu')['softirq'].diff() / df.groupby('cpu')['t'].diff()
+        bucket = (df['t'] // TIME_BUCKET_SECONDS) * TIME_BUCKET_SECONDS
+        a = df[df['owner'] == mgr_a].groupby(bucket)['rate'].sum().dropna()
+        a_rates.append(a)
+        if mgr_b is not None:
+            b = df[df['owner'] == mgr_b].groupby(bucket)['rate'].sum().dropna()
+            b_rates.append(b)
+    a_out = pd.concat(a_rates, axis=1).mean(axis=1).sort_index() / CLK_TCK if a_rates else None
+    b_out = pd.concat(b_rates, axis=1).mean(axis=1).sort_index() / CLK_TCK if b_rates else None
+    return a_out, b_out
 
 
 # --- Latency CDF (aggregate over the whole run), one plot per instance,
@@ -359,8 +451,27 @@ for system in SYSTEMS:
         print(f'no cpu-{system}-*.stats found, CPU panel will be empty')
     if cpu_b is not None:
         ax_cpu.plot(cpu_b.index, cpu_b.values, color=INSTANCE_COLORS['b'], label='instance b')
+
+    # +softirq overlay (upcall only, dashed): memcached's own CPU time
+    # (solid lines above) never includes softirq (NIC RX/TX processing) --
+    # this adds it back in, per instance, attributed by whichever manager
+    # owned each core at each core-sample.sh snapshot. Compares against
+    # core-ownership-upcall.pdf's cores-owned count: if "process + softirq"
+    # tracks ownership much better than "process" alone did, the gap
+    # between owned and used cores is softirq load, not wasted allocation.
+    softirq_a, softirq_b = bucket_softirq_cores(system)
+    if cpu_a is not None and softirq_a is not None:
+        total_a = cpu_a.add(softirq_a, fill_value=0)
+        ax_cpu.plot(total_a.index, total_a.values, color=INSTANCE_COLORS['a'],
+                    linestyle='--', linewidth=1, label='instance a (+softirq)')
+    if cpu_b is not None and softirq_b is not None:
+        total_b = cpu_b.add(softirq_b, fill_value=0)
+        ax_cpu.plot(total_b.index, total_b.values, color=INSTANCE_COLORS['b'],
+                    linestyle='--', linewidth=1, label='instance b (+softirq)')
+
     ax_cpu.set_ylabel('CPU cores used')
     ax_cpu.set_xlabel('Time since iteration start (s)')
+    ax_cpu.legend(fontsize='small')
 
     fig.suptitle(f'{system} — demand, throughput, latency, CPU allocation over time')
     plt.tight_layout()
@@ -404,28 +515,6 @@ for system in SYSTEMS:
     print(f'wrote {outname}')
 
 
-def load_core_samples(it):
-    # core-{it}.stats: "T <t>" header then "cpu N: free|mgr M[ (flag)]"
-    # lines, from core-sample.sh. Upcall-only.
-    path = f'core-{it}.stats'
-    if not os.path.exists(path):
-        return None
-    rows = []
-    t = None
-    with open(path) as f:
-        for line in f:
-            line = line.rstrip('\n')
-            if line.startswith('T '):
-                t = float(line.split()[1])
-            elif line.startswith('cpu '):
-                head, _, rest = line.partition(':')
-                cpu = int(head.split()[1])
-                rest = rest.strip()
-                owner = None if rest == 'free' else int(rest.split()[1])
-                rows.append((t, cpu, owner))
-    return pd.DataFrame(rows, columns=['t', 'cpu', 'owner'])
-
-
 # --- Core ownership over time (upcall only): cores currently owned by each
 # instance's upcall manager, vs free. Manager ids reset on target reboot and
 # A always launches before B, so the lower id each iteration = instance a. ---
@@ -434,12 +523,9 @@ for it in ITERS:
     df = load_core_samples(it)
     if df is None:
         continue
-    ids = sorted(df['owner'].dropna().unique())
-    if len(ids) == 0:
+    mgr_a, mgr_b = _mgr_ab(df)
+    if mgr_a is None:
         continue
-    if len(ids) > 2:
-        print(f'core-{it}.stats: saw {len(ids)} manager ids {ids}, expected 2 -- a/b mapping may be wrong')
-    mgr_a, mgr_b = ids[0], (ids[1] if len(ids) > 1 else None)
     counts = df.groupby('t')['owner'].agg(
         a=lambda s, m=mgr_a: (s == m).sum(),
         b=lambda s, m=mgr_b: (s == m).sum() if m is not None else 0,

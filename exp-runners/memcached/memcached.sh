@@ -11,7 +11,7 @@ ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.2
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
-BENCH_TIME=60
+BENCH_TIME=20
 
 # QPS-vs-latency sweep: mutilate's --scan=min:max:step runs one internal
 # benchmark pass per QPS point (each for BENCH_TIME seconds) and prints one

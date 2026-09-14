@@ -30,9 +30,10 @@ KEYSIZE="fb_key"
 VALUESIZE="fb_value"
 IADIST="fb_ia"
 
-# Per-instance target QPS (-q), matching memcached-cotenant.sh's steady
-# high-demand level -- both instances target this simultaneously, unlike
-# that script's oscillating shape.
+# Per-instance target QPS (-q), matching memcached-cotenant.sh's peak demand
+# (that script no longer has one flat level -- it oscillates between a
+# trough and this peak) -- both instances target this simultaneously here,
+# steadily, unlike that script's oscillating shape.
 TARGET_QPS=1500000
 
 # Fixed benchmark duration -- no oscillation cycle to size this around, so
@@ -220,6 +221,11 @@ run() {
 	# period -- half the machine's aggregate logical-CPU budget, matching
 	# memcached-cotenant.sh's baseline-cgroup mode.
 	local cgroup_quota_us=$(( (total_logical_cpus / 2) * 100000 ))
+	# cpu.max.burst: lets a cgroup bank its own previously-unused quota and
+	# spend it later to briefly exceed cpu.max -- not idle-core borrowing,
+	# cpu.max is still a hard ceiling otherwise. Matches memcached-
+	# cotenant.sh; starting value, unmeasured.
+	local cgroup_burst_us=100000
 
 	echo "Target $node_target: ${total_logical_cpus} logical CPUs (${server_threads} physical), ${node_mem_mb} MB RAM"
 
@@ -311,6 +317,8 @@ run() {
 						mkdir -p /sys/fs/cgroup/mc0 /sys/fs/cgroup/mc1; \
 						echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc0/cpu.max; \
 						echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc1/cpu.max; \
+						echo $cgroup_burst_us > /sys/fs/cgroup/mc0/cpu.max.burst; \
+						echo $cgroup_burst_us > /sys/fs/cgroup/mc1/cpu.max.burst; \
 						echo $pid_a > /sys/fs/cgroup/mc0/cgroup.procs; \
 						echo $pid_b > /sys/fs/cgroup/mc1/cgroup.procs"
 				fi

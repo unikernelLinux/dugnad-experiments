@@ -9,16 +9,17 @@ EXP_NAME="memcached-cotenant"
 #   baseline-static  - taskset, half the physical cores pinned to each instance
 #   baseline-shared  - no config, both instances see every core, CFS decides
 #   baseline-cgroup  - unpinned, but each instance capped via cgroup v2
-#                      cpu.max to half the machine's aggregate CPU-time budget
+#                      cpu.max to half the machine's aggregate CPU-time
+#                      budget, with cpu.max.burst allowing a short burst
+#                      above that from its own banked unused quota (not
+#                      idle-core borrowing -- cpu.max is still a hard
+#                      ceiling otherwise)
 #   upcall           - no CPU config at all; the mechanism's own job
 #
 # The first three all boot the same baseline image; only "upcall" boots the
 # upcall image, so the image dimension (baseline/upcall) and the CPU-mode
 # dimension (static/shared/cgroup/none) are independent.
-# TEMPORARY: baselines disabled for faster upcall-only iteration -- restore
-# to ("baseline-static" "baseline-shared" "baseline-cgroup" "upcall") before
-# trusting any cross-system comparison again.
-SYSTEMS=("upcall")
+SYSTEMS=("baseline-static" "baseline-shared" "baseline-cgroup" "upcall")
 declare -A SYSTEM_IMAGE=(
 	["baseline-static"]="baseline"
 	["baseline-shared"]="baseline"
@@ -43,36 +44,64 @@ KEYSIZE="fb_key"
 VALUESIZE="fb_value"
 IADIST="fb_ia"
 
-# Baseline target QPS (-q) for each instance's master. Must be nonzero or
-# lambda=0 disables the GPareto interarrival dist entirely (see Connection
-# ctor), breaking the live "add" shape-delta mechanism below.
-TARGET_QPS=1500000
+# Baseline target QPS (-q) for each instance's master -- this is the WAVE'S
+# MIDPOINT, not its peak (the "add" mechanism below moves shape symmetrically
+# above/below fb_ia's baseline shape, and since scale is fixed at connection
+# setup, achieved QPS scales linearly with (1-shape), making the wave
+# symmetric around TARGET_QPS in QPS-space too). Must be nonzero or lambda=0
+# disables the GPareto interarrival dist entirely (see Connection ctor),
+# breaking the live "add" shape-delta mechanism below.
+#
+# Calibrated (theoretically, NOT yet confirmed on hardware -- see the
+# SHAPE_DELTA calibration TODO below) so peak QPS lands near 1.5M: shape
+# swings down to shape_init - H at the peak (H = half the peak-to-trough
+# swing, see SHAPE_RAMP_STEPS below) = 0.154971 - 0.45 = -0.295029, and
+#   peak / TARGET_QPS = (1 - shape_min) / (1 - shape_init) ~= 1.5325
+# so TARGET_QPS = 1,500,000 / 1.5325 ~= 978,800, rounded to 980000. Depends
+# on H (SHAPE_RAMP_STEPS*SHAPE_DELTA/2) -- recompute if either changes.
+TARGET_QPS=980000
 
 # Time-varying load via the mutilate `variable-load` branch's monloop
 # console: each agent reads "add <shape_delta>\n" from stdin and applies it
 # to its connections' GPareto interarrival shape. See oscillate() below.
-# B is phase-shifted from A by a quarter period (not pure anti-phase), so
-# both instances are sometimes peaking/idle together, not just opposite.
+# Trapezoid, not a pure triangle: SHAPE_RAMP_STEPS to climb/descend +
+# SHAPE_DWELL_STEPS held flat at the peak/trough, not an instant reversal.
+# B is phase-shifted from A by half a period -- true anti-phase (B(t) =
+# -A(t) exactly, verified numerically) -- so A's peak lines up with B's
+# trough and vice versa, deliberately maximizing the moments where one
+# instance is starving for cores while the other is idle-ish: that's the
+# scenario that most directly tests whether upcall will actually hand a
+# majority of cores to whichever instance needs it, which a quarter-period
+# offset (used previously) diluted by having both instances at similar
+# demand much of the time. oscillate() recenters the wave on baseline
+# (ranging -H to +H) specifically so a phase shift preserves the same
+# peak/trough for both instances (a one-sided pulse from 0 would NOT --
+# confirmed this the hard way: an earlier version of this design did
+# exactly that, and A/B silently had different peak/trough despite looking
+# "offset" at a glance).
 #
 # SHAPE_DELTA is NOT calibrated for QPS-swing magnitude (TODO(calibration):
 # drive one agent by hand, watch `display`'s output). It IS bounded by a
 # real constraint: GPareto has no finite mean for shape >= 1 (confirmed
 # 2026-08-29 -- this caused a ~15-30x A-vs-B throughput asymmetry on real
-# hardware). fb_ia's baseline shape is 0.154971; SHAPE_DELTA=0.075 x
-# SHAPE_HALF_PERIOD_STEPS=6 keeps cumulative shape in ~[-0.30, 0.60].
+# hardware). fb_ia's baseline shape is 0.154971; H = SHAPE_RAMP_STEPS *
+# SHAPE_DELTA / 2 = 0.45 keeps shape in ~[-0.30, 0.60] -- SHAPE_DWELL_STEPS
+# holds at that same extremum longer, it doesn't push past it.
 SHAPE_DELTA=0.075
 SHAPE_INTERVAL=10
-SHAPE_HALF_PERIOD_STEPS=6
-
-# Steps B lags behind A (quarter period).
-PHASE_OFFSET_STEPS=$((SHAPE_HALF_PERIOD_STEPS / 2))
-
-# Long enough for several full oscillation cycles.
-BENCH_TIME=$((SHAPE_INTERVAL * SHAPE_HALF_PERIOD_STEPS * 2 * 4))
+SHAPE_RAMP_STEPS=12
+SHAPE_DWELL_STEPS=2
 
 # Whole number of up-down cycles fitting in BENCH_TIME, so cumulative shape
 # returns to baseline each iteration (agents persist across iterations).
-SHAPE_CYCLE_STEPS=$((SHAPE_HALF_PERIOD_STEPS * 2))
+SHAPE_CYCLE_STEPS=$(( (SHAPE_RAMP_STEPS + SHAPE_DWELL_STEPS) * 2 ))
+
+# Steps B lags behind A (half period -- anti-phase).
+PHASE_OFFSET_STEPS=$((SHAPE_CYCLE_STEPS / 2))
+
+# Long enough for several full oscillation cycles.
+BENCH_TIME=$((SHAPE_INTERVAL * SHAPE_CYCLE_STEPS * 4))
+
 SHAPE_TOTAL_STEPS=$(( (BENCH_TIME / SHAPE_INTERVAL / SHAPE_CYCLE_STEPS) * SHAPE_CYCLE_STEPS ))
 
 # Sample interval (s) for cpu-sample.sh: per-instance CPU time and real
@@ -227,24 +256,54 @@ _pty_send() {
 # _core_groups target_ssh half_physical -> sets COREGROUP_A / COREGROUP_B
 #
 # Reads the target's CPU topology and splits *whole physical cores* (not a
-# naive logical-CPU range) into two disjoint, sibling-aware groups, so
-# hyperthread siblings of the same core never end up on opposite instances
-# under the static-partitioning baseline.
+# naive logical-CPU range) into two disjoint, sibling-aware groups, keyed by
+# (socket, core_id) -- core_id alone is NOT unique across sockets (it
+# commonly restarts at 0 per socket), so the old core_id-only keying merged
+# same-numbered cores from different sockets into one bucket, badly
+# undercounting distinct cores. Confirmed on real hardware (2026-09-06):
+# instance B was capped at ~2 cores for an entire run instead of half the
+# machine. Splitting each socket's own core list in half (instead of the
+# global list) also fixes the separate NUMA confound this baseline already
+# had (one instance getting an entire dedicated socket) -- both instances
+# now get an equal share of every socket, regardless of core_id numbering
+# or how logical CPU numbers are laid out across sockets.
 _core_groups() {
 	local target_ssh=$1 half_physical=$2
 	local topo
-	topo=$($target_ssh "for c in /sys/devices/system/cpu/cpu[0-9]*; do echo \"\$(basename \$c | sed 's/cpu//') \$(cat \$c/topology/core_id)\"; done")
+	topo=$($target_ssh "for c in /sys/devices/system/cpu/cpu[0-9]*; do echo \"\$(basename \$c | sed 's/cpu//') \$(cat \$c/topology/core_id) \$(cat \$c/topology/physical_package_id)\"; done")
 
-	COREGROUP_A=$(echo "$topo" | awk -v half="$half_physical" '
-		{ core=$2; cpu=$1
-		  if (!(core in seen)) { order[n++]=core; seen[core]=1 }
-		  group[core]=(core in group ? group[core] "," : "") cpu }
-		END { for (i=0;i<half;i++) printf "%s%s", (i?",":""), group[order[i]] }')
-	COREGROUP_B=$(echo "$topo" | awk -v half="$half_physical" '
-		{ core=$2; cpu=$1
-		  if (!(core in seen)) { order[n++]=core; seen[core]=1 }
-		  group[core]=(core in group ? group[core] "," : "") cpu }
-		END { for (i=half;i<n;i++) printf "%s%s", (i>half?",":""), group[order[i]] }')
+	local groups
+	groups=$(echo "$topo" | awk '
+		{ cpu=$1; core=$2; sock=$3; key = sock SUBSEP core
+		  if (!(key in seen)) {
+		    seen[key]=1
+		    order[sock, cnt[sock]++] = key
+		    if (!(sock in sock_seen)) { sock_seen[sock]=1; sock_order[nsocks++]=sock }
+		  }
+		  group[key] = (key in has_cpu ? group[key] "," : "") cpu
+		  has_cpu[key] = 1
+		}
+		END {
+		  outA=""; outB=""
+		  for (si=0; si<nsocks; si++) {
+		    sock = sock_order[si]
+		    n = cnt[sock]
+		    half = int(n/2)
+		    for (i=0;i<half;i++) { key=order[sock,i]; outA = outA (outA?",":"") group[key] }
+		    for (i=half;i<n;i++) { key=order[sock,i]; outB = outB (outB?",":"") group[key] }
+		  }
+		  print outA
+		  print outB
+		}')
+	COREGROUP_A=$(echo "$groups" | sed -n '1p')
+	COREGROUP_B=$(echo "$groups" | sed -n '2p')
+
+	local count_a count_b
+	count_a=$(echo "$COREGROUP_A" | tr ',' '\n' | grep -c .)
+	count_b=$(echo "$COREGROUP_B" | tr ',' '\n' | grep -c .)
+	if [ "$count_a" -ne "$half_physical" ] || [ "$count_b" -ne "$half_physical" ]; then
+		echo "WARNING: _core_groups gave A=$count_a B=$count_b cores, expected $half_physical each -- topology assumption may not hold on this node" >&2
+	fi
 }
 
 run() {
@@ -277,6 +336,13 @@ run() {
 	local server_mem=$(( node_mem_mb * 80 / 100 ))
 	local instance_mem=$(( server_mem / 2 ))
 	local cgroup_quota_us=$(( (total_logical_cpus / 2) * 100000 ))
+	# cpu.max.burst: lets a cgroup bank *its own* previously-unused quota
+	# from earlier periods and spend it later to briefly exceed cpu.max --
+	# NOT the same as "use idle cores elsewhere" (cpu.max is a hard ceiling
+	# regardless of system-wide idleness; there's no cgroup-CPU-controller
+	# setting for that). Starting value, unmeasured -- see if it changes
+	# anything before treating 100ms as calibrated.
+	local cgroup_burst_us=100000
 
 	echo "Target $node_target: ${total_logical_cpus} logical CPUs (${server_threads} physical), ${node_mem_mb} MB RAM"
 
@@ -362,15 +428,26 @@ run() {
 		rm -f "${ctl_fifos_a[@]}" "${ctl_fifos_b[@]}"
 	}
 
-	# Direction (+1/-1) of the square wave at step index s -- s=0 is the
-	# start of an up-ramp, direction flips every SHAPE_HALF_PERIOD_STEPS.
-	# Negative s (used to look up B's phase-shifted position before step 0)
-	# wraps via a shifted modulo rather than bash's truncating "%", which
-	# would otherwise give the wrong half-period for negative s.
+	# Direction (+1 ramp up / 0 dwell / -1 ramp down) of the trapezoid wave
+	# at step index s -- s=0 is the start of an up-ramp: SHAPE_RAMP_STEPS of
+	# +1, then SHAPE_DWELL_STEPS of 0 (holding flat at the peak),
+	# SHAPE_RAMP_STEPS of -1, then SHAPE_DWELL_STEPS of 0 (holding flat at
+	# the trough). Negative s (used to look up B's phase-shifted position
+	# before step 0) wraps via a shifted modulo rather than bash's
+	# truncating "%", which would otherwise give the wrong phase for
+	# negative s.
 	_dir_at() {
 		local s=$1
 		local m=$(( ((s % SHAPE_CYCLE_STEPS) + SHAPE_CYCLE_STEPS) % SHAPE_CYCLE_STEPS ))
-		if [ "$((m / SHAPE_HALF_PERIOD_STEPS))" -eq 0 ]; then echo 1; else echo -1; fi
+		if [ "$m" -lt "$SHAPE_RAMP_STEPS" ]; then
+			echo 1
+		elif [ "$m" -lt "$((SHAPE_RAMP_STEPS + SHAPE_DWELL_STEPS))" ]; then
+			echo 0
+		elif [ "$m" -lt "$((SHAPE_RAMP_STEPS * 2 + SHAPE_DWELL_STEPS))" ]; then
+			echo -1
+		else
+			echo 0
+		fi
 	}
 
 	# Sends each sub-cluster's agents an "add" step per tick: A follows the
@@ -383,6 +460,33 @@ run() {
 	# sum-zero-per-period wave still sums to zero over whole periods; see
 	# the constant's definition for why that matters).
 	oscillate() {
+		# Recenter both instances on -H before the timed loop starts, so the
+		# wave ranges -H..+H instead of a one-sided 0..2H pulse (see the
+		# design note above SHAPE_RAMP_STEPS -- this is what makes A and B
+		# actually share the same peak/trough). A starts at -H directly; B
+		# additionally gets "primed" through PHASE_OFFSET_STEPS of its own
+		# pre-history (_dir_at at negative indices, already wraparound-safe)
+		# to reach ITS correct starting phase before the synchronized loop.
+		# The leading sleep matches the main loop's per-step cadence, giving
+		# agent connections time to exist before any "add" is sent -- a bare
+		# instant send here would silently no-op against an empty connection
+		# list (see AppData::increment_iagen_shape).
+		sleep "$SHAPE_INTERVAL"
+		local H neg_h
+		H=$(awk -v r="$SHAPE_RAMP_STEPS" -v d="$SHAPE_DELTA" 'BEGIN{printf "%.6f", r*d/2}')
+		neg_h=$(awk -v h="$H" 'BEGIN{printf "%.6f", -h}')
+		for fd in "${ctl_fds_a[@]}" "${ctl_fds_b[@]}"; do echo "add $neg_h" >&$fd; done
+		local k prime_dir prime_delta
+		for ((k = -PHASE_OFFSET_STEPS; k < 0; k++)); do
+			# Negated: W(-lag) = W(0) - sum(dir_at(k)*delta for k in -lag..-1),
+			# not +sum -- verified this sign against the explicit W(s)
+			# formula after an initial (wrong) same-sign version failed a
+			# direct simulation.
+			prime_dir=$(_dir_at "$k")
+			prime_delta=$(awk -v d="$prime_dir" -v s="$SHAPE_DELTA" 'BEGIN{printf "%.6f", -d*s}')
+			for fd in "${ctl_fds_b[@]}"; do echo "add $prime_delta" >&$fd; done
+		done
+
 		local step=0
 		while [ "$step" -lt "$SHAPE_TOTAL_STEPS" ]; do
 			sleep "$SHAPE_INTERVAL"
@@ -410,7 +514,7 @@ run() {
 		local initrd="$base/memcached-${image}-initrd.cpio.gz"
 
 		local mc_threads=$server_threads
-		[ "$cpu_mode" == "static" ] || [ "$cpu_mode" == "cgroup" ] && mc_threads=$half_physical
+		#[ "$cpu_mode" == "static" ] || [ "$cpu_mode" == "cgroup" ] && mc_threads=$half_physical
 
 		local mc_args_a="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_A}"
 		local mc_args_b="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_B}"
@@ -479,6 +583,8 @@ run() {
 							mkdir -p /sys/fs/cgroup/mc0 /sys/fs/cgroup/mc1; \
 							echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc0/cpu.max; \
 							echo '$cgroup_quota_us 100000' > /sys/fs/cgroup/mc1/cpu.max; \
+							echo $cgroup_burst_us > /sys/fs/cgroup/mc0/cpu.max.burst; \
+							echo $cgroup_burst_us > /sys/fs/cgroup/mc1/cpu.max.burst; \
 							echo $pid_a > /sys/fs/cgroup/mc0/cgroup.procs; \
 							echo $pid_b > /sys/fs/cgroup/mc1/cgroup.procs"
 					fi
