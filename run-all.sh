@@ -60,6 +60,17 @@ trap _release_all EXIT
 
 echo "Leasing target ($TARGET_CLASS) and $NUM_DRIVERS driver(s) ($DRIVER_CLASS), shared across ${#EXPS[@]} experiment(s): ${EXPS[*]}"
 
+# exp[0]'s own build overlaps with leasing, same as run-one.sh -- backgrounded
+# before the lease_node calls below, waited for alongside them. Needs
+# exp[0]'s script sourced (and its experiment dir/log path set up) first.
+EXP0="${EXPS[0]}"
+mkdir -p "experiments/$EXP0"
+EXP0_BUILD_LOG="$(pwd)/experiments/$EXP0/build.log"
+source "exp-runners/$EXP0/$EXP0.sh"
+echo "  building $EXP0... (experiments/$EXP0/build.log)"
+build "$SRC" > "$EXP0_BUILD_LOG" 2>&1 &
+BUILD_PID=$!
+
 LEASE_TARGET_OUT=$(mktemp)
 LEASE_TARGET_ERR=$(mktemp)
 lease_node "$TARGET_CLASS" "$BAD_NODES" > "$LEASE_TARGET_OUT" 2> "$LEASE_TARGET_ERR" &
@@ -96,6 +107,9 @@ for ((i = 0; i < NUM_DRIVERS; i++)); do
 done
 rm -f "${LEASE_OUTS[@]}" "${LEASE_ERRS[@]}" "${DRIVER_ERRS[@]}"
 
+wait "$BUILD_PID"; EXP0_BUILD_RET=$?
+[[ $EXP0_BUILD_RET -ne 0 ]] && echo "  $EXP0: build failed, see experiments/$EXP0/build.log" >&2
+
 if [[ $LEASE_FAILED -ne 0 ]]; then
 	# _release_all (the EXIT trap) releases whatever did succeed on the way
 	# out -- nothing booted yet, so a bare exit is enough.
@@ -106,6 +120,31 @@ echo "Target: $NODE_TARGET (lease: $LEASE_TARGET)"
 for i in "${!NODE_DRIVERS[@]}"; do
 	echo "Driver $i: ${NODE_DRIVERS[$i]} (lease: ${LEASE_DRIVERS[$i]})"
 done
+
+# Builds are always sequential (never two at once -- every build() mutates
+# the shared $SRC tree, and common/driver/build.sh's own $LINUX_SRC, in
+# place), but as soon as exp[0]'s own build attempt is done (succeeded or
+# not -- a later experiment doesn't depend on exp[0] specifically building
+# cleanly), kick off ALL remaining experiments' builds in one background
+# pipeline so they happen back-to-back while exp[0] (and later, each
+# subsequent experiment) boots/runs/plots -- not just one experiment
+# prefetched ahead. Each pipeline build signals completion via a marker
+# file, consumed in the main loop below.
+if [[ ${#EXPS[@]} -gt 1 ]]; then
+	(
+		for ((pipe_idx = 1; pipe_idx < ${#EXPS[@]}; pipe_idx++)); do
+			PIPE_EXP="${EXPS[$pipe_idx]}"
+			mkdir -p "experiments/$PIPE_EXP"
+			source "exp-runners/$PIPE_EXP/$PIPE_EXP.sh"
+			if build "$SRC" > "experiments/$PIPE_EXP/build.log" 2>&1; then
+				touch "experiments/$PIPE_EXP/.build-ok"
+			else
+				touch "experiments/$PIPE_EXP/.build-failed"
+			fi
+		done
+	) &
+	BUILD_PIPELINE_PID=$!
+fi
 
 SKIPPED_EXPS=() NOT_ATTEMPTED=() FATAL_ABORT=0
 
@@ -122,11 +161,11 @@ for ((exp_idx = 0; exp_idx < ${#EXPS[@]}; exp_idx++)); do
 	FAILURE_LOG="$(pwd)/experiments/$EXP/failed-nodes.log"
 
 	if [[ "$exp_idx" -eq 0 ]]; then
-		echo "  building... (experiments/$EXP/build.log)"
-		build "$SRC" > "$BUILD_LOG" 2>&1
-		BUILD_RET=$?
+		# Already built above (overlapped with leasing) -- nothing to wait
+		# for here.
+		BUILD_RET=$EXP0_BUILD_RET
 	else
-		# Built by the background pipeline below, started right after
+		# Built by the background pipeline started above, right after
 		# exp[0]'s own build finished -- wait for its per-experiment marker
 		# instead of assuming it's already done by the time we get here.
 		echo "  waiting for background build... (experiments/$EXP/build.log)"
@@ -139,32 +178,6 @@ for ((exp_idx = 0; exp_idx < ${#EXPS[@]}; exp_idx++)); do
 			BUILD_RET=0
 		fi
 		rm -f "experiments/$EXP/.build-ok" "experiments/$EXP/.build-failed"
-	fi
-
-	# Builds are always sequential (never two at once -- every build()
-	# mutates the shared $SRC tree, and common/driver/build.sh's own
-	# $LINUX_SRC, in place), but as soon as exp[0]'s own build attempt is
-	# done (succeeded or not -- a later experiment doesn't depend on exp[0]
-	# specifically building cleanly), kick off ALL remaining experiments'
-	# builds in one background pipeline so they happen back-to-back while
-	# exp[0] (and later, each subsequent experiment) boots/runs/plots --
-	# not just one experiment prefetched ahead. Must run before the
-	# BUILD_RET check below, which can `continue` past this point. Each
-	# pipeline build signals completion via a marker file, consumed above.
-	if [[ "$exp_idx" -eq 0 && ${#EXPS[@]} -gt 1 ]]; then
-		(
-			for ((pipe_idx = 1; pipe_idx < ${#EXPS[@]}; pipe_idx++)); do
-				PIPE_EXP="${EXPS[$pipe_idx]}"
-				mkdir -p "experiments/$PIPE_EXP"
-				source "exp-runners/$PIPE_EXP/$PIPE_EXP.sh"
-				if build "$SRC" > "experiments/$PIPE_EXP/build.log" 2>&1; then
-					touch "experiments/$PIPE_EXP/.build-ok"
-				else
-					touch "experiments/$PIPE_EXP/.build-failed"
-				fi
-			done
-		) &
-		BUILD_PIPELINE_PID=$!
 	fi
 
 	if [[ "$BUILD_RET" -ne 0 ]]; then

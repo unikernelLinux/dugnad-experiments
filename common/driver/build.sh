@@ -11,7 +11,7 @@ KERNEL_BUILD=$OUT/kernel-build
 mkdir -p $KERNEL_BUILD
 pushd $LINUX_SRC
 cp ../savedconfig .config
-make oldconfig
+make olddefconfig
 make -j$(nproc) bzImage modules
 cp arch/x86/boot/bzImage $OUT/driver-vmlinuz
 if [ ! -f $OUT/driver-vmlinuz ]; then
