@@ -30,11 +30,15 @@ KEYSIZE="fb_key"
 VALUESIZE="fb_value"
 IADIST="fb_ia"
 
-# Per-instance target QPS (-q), matching memcached-cotenant.sh's peak demand
-# (that script no longer has one flat level -- it oscillates between a
-# trough and this peak) -- both instances target this simultaneously here,
-# steadily, unlike that script's oscillating shape.
-TARGET_QPS=1500000
+# Per-instance target QPS (-q) -- both instances target this simultaneously
+# and steadily (no oscillation here, unlike memcached-cotenant.sh), so the
+# combined total is just 2*TARGET_QPS at all times. Set to 600K so that
+# total lands at 1.2M, matching memcached-cotenant.sh's own TARGET_QPS
+# derivation: the memcached (single-app) experiment put this fleet's
+# (fc430) latency-spike/saturation point at ~1.1-1.2M QPS, and the cotenant
+# experiments' total demand shouldn't exceed what a single instance alone
+# already struggles with, 2026-10-01.
+TARGET_QPS=600000
 
 # Fixed benchmark duration -- no oscillation cycle to size this around, so
 # a plain literal matching the single-app precedent (memcached-perf.sh).

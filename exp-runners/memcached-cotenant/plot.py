@@ -30,9 +30,10 @@ BENCH_TIME = SHAPE_INTERVAL * SHAPE_CYCLE_STEPS * 4
 # (Generator.cc: createFacebookIA() = GPareto(0, 16.0292, 0.154971) -- the
 # 16.0292 is irrelevant, GPareto::set_lambda() overwrites scale at
 # connection-construction time). Used only by requested_qps_schedule().
-# TARGET_QPS is the wave's midpoint, calibrated so the peak lands near 1.5M
-# -- see memcached-cotenant.sh's TARGET_QPS comment for the derivation.
-TARGET_QPS = 980000
+# TARGET_QPS is the wave's midpoint, set so the combined A+B total (constant
+# at 2*TARGET_QPS under true anti-phase) lands at 1.2M -- see
+# memcached-cotenant.sh's TARGET_QPS comment for the derivation.
+TARGET_QPS = 600000
 MEASURE_QPS = 1000
 FB_IA_SHAPE = 0.154971
 

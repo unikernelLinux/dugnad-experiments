@@ -52,14 +52,20 @@ IADIST="fb_ia"
 # disables the GPareto interarrival dist entirely (see Connection ctor),
 # breaking the live "add" shape-delta mechanism below.
 #
-# Calibrated (theoretically, NOT yet confirmed on hardware -- see the
-# SHAPE_DELTA calibration TODO below) so peak QPS lands near 1.5M: shape
-# swings down to shape_init - H at the peak (H = half the peak-to-trough
-# swing, see SHAPE_RAMP_STEPS below) = 0.154971 - 0.45 = -0.295029, and
-#   peak / TARGET_QPS = (1 - shape_min) / (1 - shape_init) ~= 1.5325
-# so TARGET_QPS = 1,500,000 / 1.5325 ~= 978,800, rounded to 980000. Depends
-# on H (SHAPE_RAMP_STEPS*SHAPE_DELTA/2) -- recompute if either changes.
-TARGET_QPS=980000
+# True anti-phase (B(t) = -A(t) around this midpoint, see below) means the
+# COMBINED total across both instances is constant at exactly 2*TARGET_QPS
+# at every point in the wave, not just at the midpoint -- the ramp only
+# redistributes load between A and B, it never changes the aggregate. Set
+# so that total lands at 1.2M: the memcached (single-app) experiment put
+# this fleet's (fc430) own latency-spike/saturation point at ~1.1-1.2M QPS,
+# and the cotenant experiments' total demand shouldn't exceed what a single
+# instance alone already struggles with, 2026-10-01.
+#   TARGET_QPS = 1,200,000 / 2 = 600,000
+# Per-instance peak/trough still follow from H (SHAPE_RAMP_STEPS*
+# SHAPE_DELTA/2 = 0.45, shape swings to 0.154971 +/- 0.45): peak/TARGET_QPS
+# = (1-shape_min)/(1-shape_init) ~= 1.5325, so peak ~= 920K, trough ~=
+# 1.2M - 920K ~= 280K. Recompute if H changes.
+TARGET_QPS=600000
 
 # Time-varying load via the mutilate `variable-load` branch's monloop
 # console: each agent reads "add <shape_delta>\n" from stdin and applies it
