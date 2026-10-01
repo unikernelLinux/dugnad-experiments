@@ -127,7 +127,7 @@ DRIVER_THREADS=20
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
-DRIVER_BUILD="build/driver"
+DRIVER_BUILD="build/$EXP_NAME/driver"
 
 # numa_balancing=disable: automatic NUMA balancing's periodic per-thread
 # page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
@@ -211,6 +211,16 @@ build() {
 		echo "Upcall kernel build failed: missing output files" >&2
 		exit 1
 	fi
+
+	# Copy the kernel/initrds out of the shared $base tree into this
+	# experiment's own build/$EXP_NAME/ -- target_boot_args()/run()'s
+	# internal reboot loop read from here instead of $base directly, so a
+	# later experiment's build (which mutates $base in place) can safely
+	# run while this one is still booting/rebooting.
+	mkdir -p "build/$EXP_NAME"
+	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
+	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
+	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -231,8 +241,8 @@ driver_boot_args() {
 
 target_boot_args() {
 	local base=$1
-	TARGET_BOOT_KERNEL="$base/vmlinuz"
-	TARGET_BOOT_INITRD="$base/memcached-${SYSTEM_IMAGE[${SYSTEMS[0]}]}-initrd.cpio.gz"
+	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-${SYSTEM_IMAGE[${SYSTEMS[0]}]}-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -308,6 +318,11 @@ _core_groups() {
 
 run() {
 	local base=$1
+	# Read from this experiment's own build/$EXP_NAME/ copy, not $base
+	# directly -- $base may be concurrently mutated by a later
+	# experiment's build while this run() is still rebooting.
+	local kernel_build_dir
+	kernel_build_dir=$(realpath "build/$EXP_NAME")
 	local node_target=$2
 	local tftp=$3
 	local target_ip=$4
@@ -511,7 +526,7 @@ run() {
 	for system in "${SYSTEMS[@]}"; do
 		local image="${SYSTEM_IMAGE[$system]}"
 		local cpu_mode="${SYSTEM_CPU_MODE[$system]}"
-		local initrd="$base/memcached-${image}-initrd.cpio.gz"
+		local initrd="$kernel_build_dir/memcached-${image}-initrd.cpio.gz"
 
 		local mc_threads=$server_threads
 		#[ "$cpu_mode" == "static" ] || [ "$cpu_mode" == "cgroup" ] && mc_threads=$half_physical
@@ -526,7 +541,7 @@ run() {
 				# initial provisioning boot); a reboot failing here means the
 				# hardware regressed mid-experiment, not a bad initial lease
 				# -- so this is fatal, not something to retry or replace.
-				if ! boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+				if ! boot "$node_target" "$tftp" "$kernel_build_dir/vmlinuz" "$initrd" \
 					"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
 					echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 					echo "FATAL: $node_target failed to reboot for system=$system iter=$iter after booting successfully before -- likely hardware failure, aborting." >&2

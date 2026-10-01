@@ -26,7 +26,7 @@ DRIVER_THREADS=20
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
-DRIVER_BUILD="build/driver"
+DRIVER_BUILD="build/$EXP_NAME/driver"
 
 # numa_balancing=disable: automatic NUMA balancing's periodic per-thread
 # page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
@@ -61,8 +61,8 @@ build() {
 	make -j$(nproc) vmlinuz
 	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
-	mkdir -p "$exp_root/build/symfs-baseline/usr/bin"
-	cp initrd/app/memcached "$exp_root/build/symfs-baseline/usr/bin/memcached"
+	mkdir -p "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin"
+	cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"
 
 	autoreconf -i
 	./configure \
@@ -76,8 +76,8 @@ build() {
 	make app-clean
 	make upcall-initrd.cpio.gz
 	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-	mkdir -p "$exp_root/build/symfs-upcall/usr/bin"
-	cp initrd/app/memcached "$exp_root/build/symfs-upcall/usr/bin/memcached"
+	mkdir -p "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin"
+	cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"
 	popd
 
 	# Build mutilate — the binary is picked up by the driver initramfs build below.
@@ -112,8 +112,17 @@ build() {
 		exit 1
 	fi
 
+	# Copy the kernel/initrds out of the shared $base tree into this
+	# experiment's own build/$EXP_NAME/ -- target_boot_args()/run()'s
+	# internal reboot loop read from here instead of $base directly, so a
+	# later experiment's build (which mutates $base in place) can safely
+	# run while this one is still booting/rebooting.
+	cp $base/vmlinuz build/$EXP_NAME/vmlinuz
+	cp $base/memcached-baseline-initrd.cpio.gz build/$EXP_NAME/memcached-baseline-initrd.cpio.gz
+	cp $base/memcached-upcall-initrd.cpio.gz build/$EXP_NAME/memcached-upcall-initrd.cpio.gz
+
 	# Stash the vmlinux so plot() can resolve kernel symbols when running perf script.
-	cp $base/linux/vmlinux build/vmlinux
+	cp $base/linux/vmlinux build/$EXP_NAME/vmlinux
 }
 
 # driver_boot_args / target_boot_args
@@ -134,8 +143,8 @@ driver_boot_args() {
 
 target_boot_args() {
 	local base=$1
-	TARGET_BOOT_KERNEL="$base/vmlinuz"
-	TARGET_BOOT_INITRD="$base/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -158,6 +167,11 @@ _pty_send() {
 
 run() {
 	local base=$1
+	# Read from this experiment's own build/$EXP_NAME/ copy, not $base
+	# directly -- $base may be concurrently mutated by a later
+	# experiment's build while this run() is still rebooting.
+	local kernel_build_dir
+	kernel_build_dir=$(realpath "build/$EXP_NAME")
 	local node_target=$2
 	local tftp=$3
 	local target_ip=$4
@@ -213,7 +227,7 @@ run() {
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
 	for system in "upcall" "baseline"; do
-		local initrd="$base/memcached-${system}-initrd.cpio.gz"
+		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		if [ "$system" == "baseline" ]; then
 			local mc_args="-u root -t ${server_threads} -m ${server_mem}"
 		else
@@ -226,7 +240,7 @@ run() {
 			# initial provisioning boot); a reboot failing here means the
 			# hardware regressed mid-experiment, not a bad initial lease --
 			# so this is fatal, not something to retry or replace.
-			if ! boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+			if ! boot "$node_target" "$tftp" "$kernel_build_dir/vmlinuz" "$initrd" \
 				"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
 				echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 				echo "FATAL: $node_target failed to reboot for system=$system after booting successfully before -- likely hardware failure, aborting." >&2
@@ -320,9 +334,9 @@ plot() {
 	flamegraph_dir=$(flamegraph_tool_path "$RUNNER_DIR")
 
 	local vmlinux
-	vmlinux=$(realpath build/vmlinux)
+	vmlinux=$(realpath build/$EXP_NAME/vmlinux)
 	local symfs_base
-	symfs_base=$(realpath build)
+	symfs_base=$(realpath build/$EXP_NAME)
 
 	pushd experiments/$EXP_NAME
 

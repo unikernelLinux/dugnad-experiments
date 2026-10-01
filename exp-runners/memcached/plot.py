@@ -74,7 +74,9 @@ else:
     ax_latency.set_title('Latency vs. requested load — baseline vs upcall\n'
                           '(mean ±1 std dev across iterations, and p99)')
     ax_latency.legend(fontsize='small')
+    ax_latency.set_ybound(lower=0, upper=2000)
 
+    plt.axhline(y=1500, color='r', linestyle='--')
     plt.tight_layout()
     plt.savefig('qps-latency.pdf')
     plt.close()

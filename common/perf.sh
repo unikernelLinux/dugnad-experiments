@@ -49,6 +49,23 @@ perf_stat_start() {
 	sleep 2
 }
 
+# perf_stat_start_system out_var target_ssh events outfile
+#
+# System-wide sibling of perf_stat_start (same nameref/background contract --
+# see perf_record_start's comment): counts $events across every CPU on the
+# target with `perf stat -a` instead of attributing to a single pid. Used by
+# the single-app perf experiments, where much of upcall's work runs in the
+# per-cpu kernel worker threads rather than the memcached process, so pid
+# scoping would count a different fraction of the real work than it does for
+# baseline. Stopped by perf_stop, same as the others.
+perf_stat_start_system() {
+	local -n _perf_stat_start_system_out=$1
+	local target_ssh=$2 events=$3 outfile=$4
+	$target_ssh "perf stat -e $events -a -x, -o $outfile" >/dev/null 2>&1 &
+	_perf_stat_start_system_out=$!
+	sleep 2
+}
+
 # perf_sched_start out_var target_ssh outfile
 #
 # Same background-with-nameref shape as perf_stat_start (see its comment for

@@ -51,7 +51,7 @@ DRIVER_THREADS=20
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
-DRIVER_BUILD="build/driver"
+DRIVER_BUILD="build/$EXP_NAME/driver"
 
 # numa_balancing=disable: automatic NUMA balancing's periodic per-thread
 # page-protection scan + TLB shootdown (task_numa_work) causes a lock/IPI
@@ -130,6 +130,16 @@ build() {
 		echo "Upcall kernel build failed: missing output files" >&2
 		exit 1
 	fi
+
+	# Copy the kernel/initrds out of the shared $base tree into this
+	# experiment's own build/$EXP_NAME/ -- target_boot_args()/run()'s
+	# internal reboot loop read from here instead of $base directly, so a
+	# later experiment's build (which mutates $base in place) can safely
+	# run while this one is still booting/rebooting.
+	mkdir -p "build/$EXP_NAME"
+	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
+	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
+	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -150,8 +160,8 @@ driver_boot_args() {
 
 target_boot_args() {
 	local base=$1
-	TARGET_BOOT_KERNEL="$base/vmlinuz"
-	TARGET_BOOT_INITRD="$base/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -174,6 +184,11 @@ _pty_send() {
 
 run() {
 	local base=$1
+	# Read from this experiment's own build/$EXP_NAME/ copy, not $base
+	# directly -- $base may be concurrently mutated by a later
+	# experiment's build while this run() is still rebooting.
+	local kernel_build_dir
+	kernel_build_dir=$(realpath "build/$EXP_NAME")
 	local node_target=$2
 	local tftp=$3
 	local target_ip=$4
@@ -229,7 +244,7 @@ run() {
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
 	for system in "upcall" "baseline"; do
-		local initrd="$base/memcached-${system}-initrd.cpio.gz"
+		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		if [ "$system" == "baseline" ]; then
 			local mc_args="-u root -t ${server_threads} -m ${server_mem}"
 		else
@@ -242,7 +257,7 @@ run() {
 			# initial provisioning boot); a reboot failing here means the
 			# hardware regressed mid-experiment, not a bad initial lease --
 			# so this is fatal, not something to retry or replace.
-			if ! boot "$node_target" "$tftp" "$base/vmlinuz" "$initrd" \
+			if ! boot "$node_target" "$tftp" "$kernel_build_dir/vmlinuz" "$initrd" \
 				"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
 				echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 				echo "FATAL: $node_target failed to reboot for system=$system after booting successfully before -- likely hardware failure, aborting." >&2
@@ -267,12 +282,14 @@ run() {
 
 				if [ "$load_ret" -eq "0" ]; then
 					# Start perf stat on the target for the duration of the
-					# benchmark, counting PERF_EVENTS on the memcached process.
+					# benchmark, counting PERF_EVENTS system-wide (upcall runs
+					# much of its work in per-cpu kernel workers, not the
+					# memcached process).
 					local perfstat_ssh_pid
-					perf_stat_start perfstat_ssh_pid "$target_ssh" "$PERF_EVENTS" \
-						'$(pgrep memcached)' "/tmp/perfstat-${system}.csv"
+					perf_stat_start_system perfstat_ssh_pid "$target_ssh" "$PERF_EVENTS" \
+						"/tmp/perfstat-${system}.csv"
 
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
+					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 16 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
 					fin=$?
 
 					# Signal perf stat to stop and finalize the output file.
