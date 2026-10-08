@@ -131,7 +131,7 @@ _pty_send() {
 # per level (not --scan) so each level's TCP-counter deltas map to one rate.
 bench() {
 	local mssh=$1 tip=$2 qps=$3 stats=$4 out=$5
-	timeout "$BENCH_TIMEOUT" $mssh "ulimit -n 65536; mutilate -s $tip -D 32 -d 64 -C $DRIVER_CONNS $BENCH_EXTRA $MEASURE_QPS_FLAG -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=$stats > $out 2>&1"
+	timeout "$BENCH_TIMEOUT" $mssh "ulimit -n 65536; mutilate --binary -s $tip -D 32 -d 64 -C $DRIVER_CONNS $BENCH_EXTRA $MEASURE_QPS_FLAG -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=$stats > $out 2>&1"
 }
 
 run() {
@@ -176,7 +176,7 @@ run() {
 	MEASURE_QPS_FLAG=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate --binary -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		BENCH_EXTRA+=" -a ${driver_ips[$i]}"
 	done
 	[ -n "$BENCH_EXTRA" ] && BENCH_EXTRA="$BENCH_EXTRA --noload"
@@ -209,7 +209,7 @@ run() {
 			else
 				sshpass -p root scp $scp_opts "$snap_script" "root@${target_ip}:/tmp/net-snap.sh"
 
-				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then

@@ -3,14 +3,20 @@
 import os
 import sys
 
-import numpy as np
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
 SYSTEMS = ['baseline', 'upcall']
+# ascii vs binary wire protocol -- kept as fully separate tables/plots
+# (separate output files), not overlaid, so a protocol-driven shift in the
+# baseline/upcall comparison itself isn't visually muddled together with it.
+PROTOCOLS = ['ascii', 'binary']
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+
+# Mirrors memcached-perf.sh's own LOAD_LEVEL_PCTS.
+LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]
 
 # Same order as memcached-perf.sh's PERF_EVENTS -- keep in sync.
 EVENTS = [
@@ -19,50 +25,63 @@ EVENTS = [
     'L1-dcache-load-misses', 'dTLB-load-misses',
 ]
 
-counters = {}
-for system in SYSTEMS:
-    path = f'perfstat-{system}.csv'
-    if not os.path.exists(path):
-        print(f'no perfstat file found for {system}, skipping')
+for protocol in PROTOCOLS:
+    counters = {}
+    for system in SYSTEMS:
+        for pct in LOAD_LEVEL_PCTS:
+            path = f'perfstat-{system}-{protocol}-p{pct}.csv'
+            if not os.path.exists(path):
+                print(f'no perfstat file found for {system}/{protocol}/p{pct}, skipping')
+                continue
+            print(f'loading {path} …', flush=True)
+            counters[(system, pct)] = parse_perfstat_csv(path)
+
+    if not counters:
+        print(f'no data found for {protocol}')
         continue
-    print(f'loading {path} …', flush=True)
-    counters[system] = parse_perfstat_csv(path)
 
-if not counters:
-    print('no data found')
-else:
-    print(f'{"event":<26}' + ' '.join(f'{s:>18}' for s in SYSTEMS))
-    for event in EVENTS:
-        # ' '.join (not ''.join) guarantees a separating space even when a
-        # value's comma-grouped width exceeds the column width (e.g. a
-        # multi-trillion cycles count aggregated across ~20 threads) --
-        # without it, adjacent columns run together with no visible gap.
-        row = ' '.join(
-            f'{counters[s].get(event, float("nan")):>18,.0f}'
-            if s in counters else f'{"n/a":>18}'
-            for s in SYSTEMS
-        )
-        print(f'{event:<26}{row}')
-    for system, c in counters.items():
-        print(f'{system} IPC: {compute_ipc(c):.3f}')
-
-    fig, ax = plt.subplots(figsize=(12, 6))
-    x = np.arange(len(EVENTS))
-    width = 0.8 / len(SYSTEMS)
-
-    for i, system in enumerate(SYSTEMS):
-        if system not in counters:
+    print(f'--- {protocol} ---')
+    for pct in LOAD_LEVEL_PCTS:
+        if not any((s, pct) in counters for s in SYSTEMS):
             continue
-        values = [counters[system].get(e, float('nan')) for e in EVENTS]
-        ax.bar(x + i * width, values, width, label=system, color=COLORS[system])
+        print(f'load level: {pct}% of TARGET_QPS')
+        print(f'{"event":<26}' + ' '.join(f'{s:>18}' for s in SYSTEMS))
+        for event in EVENTS:
+            # ' '.join (not ''.join) guarantees a separating space even when a
+            # value's comma-grouped width exceeds the column width (e.g. a
+            # multi-trillion cycles count aggregated across ~20 threads) --
+            # without it, adjacent columns run together with no visible gap.
+            row = ' '.join(
+                f'{counters[(s, pct)].get(event, float("nan")):>18,.0f}'
+                if (s, pct) in counters else f'{"n/a":>18}'
+                for s in SYSTEMS
+            )
+            print(f'{event:<26}{row}')
+        for system in SYSTEMS:
+            if (system, pct) in counters:
+                print(f'{system}/{protocol}/p{pct} IPC: {compute_ipc(counters[(system, pct)]):.3f}')
 
-    ax.set_yscale('log')
-    ax.set_xticks(x + width * (len(SYSTEMS) - 1) / 2)
-    ax.set_xticklabels(EVENTS, rotation=45, ha='right')
-    ax.set_ylabel('count (log scale)')
-    ax.set_title('perf stat counters — baseline vs upcall (saturated single app)')
-    ax.legend()
+    # One subplot per counter, trending across load level -- this is the
+    # view that can actually show a counter shifting as load approaches
+    # saturation, which a single saturated snapshot never could.
+    fig, axes = plt.subplots(3, 3, figsize=(16, 12))
+    axes = axes.flatten()
+
+    for idx, event in enumerate(EVENTS):
+        ax = axes[idx]
+        for system in SYSTEMS:
+            xs = [pct for pct in LOAD_LEVEL_PCTS if (system, pct) in counters]
+            ys = [counters[(system, pct)].get(event, float('nan')) for pct in xs]
+            if xs:
+                ax.plot(xs, ys, marker='o', color=COLORS[system], label=system)
+        ax.set_yscale('log')
+        ax.set_title(event, fontsize=9)
+        ax.set_xlabel('% of TARGET_QPS')
+
+    axes[0].legend(fontsize='small')
+    fig.suptitle(f'perf stat counters vs. load level — baseline vs upcall ({protocol}, single app)')
     plt.tight_layout()
-    plt.savefig('perf-counters.pdf')
-    plt.close()
-    print('wrote perf-counters.pdf')
+    outname = f'perf-counters-{protocol}.pdf'
+    plt.savefig(outname)
+    plt.close(fig)
+    print(f'wrote {outname}')

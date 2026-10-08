@@ -10,6 +10,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
 SYSTEMS = ['baseline', 'upcall']
+# ascii vs binary wire protocol -- kept as fully separate tables/plots
+# (separate output files per protocol), not overlaid, so a protocol-driven
+# shift in the baseline/upcall comparison itself isn't visually muddled
+# together with it.
+PROTOCOLS = ['ascii', 'binary']
 INSTANCES = ['a', 'b']
 COLORS = {
     ('baseline', 'a'): 'tab:blue', ('baseline', 'b'): 'tab:cyan',
@@ -23,19 +28,22 @@ EVENTS = [
     'L1-dcache-load-misses', 'dTLB-load-misses',
 ]
 
-counters = {}
-for system in SYSTEMS:
-    for instance in INSTANCES:
-        path = f'perfstat-{system}-{instance}.csv'
-        if not os.path.exists(path):
-            print(f'no perfstat file found for {system}/{instance}, skipping')
-            continue
-        print(f'loading {path} …', flush=True)
-        counters[(system, instance)] = parse_perfstat_csv(path)
+for protocol in PROTOCOLS:
+    counters = {}
+    for system in SYSTEMS:
+        for instance in INSTANCES:
+            path = f'perfstat-{system}-{protocol}-{instance}.csv'
+            if not os.path.exists(path):
+                print(f'no perfstat file found for {system}/{protocol}/{instance}, skipping')
+                continue
+            print(f'loading {path} …', flush=True)
+            counters[(system, instance)] = parse_perfstat_csv(path)
 
-if not counters:
-    print('no data found')
-else:
+    if not counters:
+        print(f'no data found for {protocol}')
+        continue
+
+    print(f'--- {protocol} ---')
     cols = [f'{s}-{i}' for s in SYSTEMS for i in INSTANCES]
     print(f'{"event":<26}' + ' '.join(f'{c:>16}' for c in cols))
     for event in EVENTS:
@@ -50,7 +58,7 @@ else:
         )
         print(f'{event:<26}{row}')
     for (system, instance), c in counters.items():
-        print(f'{system}-{instance} IPC: {compute_ipc(c):.3f}')
+        print(f'{system}-{instance}/{protocol} IPC: {compute_ipc(c):.3f}')
 
     # Grouped bar chart with both system and instance as grouping
     # dimensions -- this is exactly where the design hypotheses (upcall's
@@ -74,9 +82,10 @@ else:
     ax.set_xticks(x + width * (len(bars) - 1) / 2)
     ax.set_xticklabels(EVENTS, rotation=45, ha='right')
     ax.set_ylabel('count (log scale)')
-    ax.set_title('perf stat counters — baseline vs upcall, per instance (co-tenancy, saturated)')
+    ax.set_title(f'perf stat counters — baseline vs upcall, per instance ({protocol}, co-tenancy, saturated)')
     ax.legend()
     plt.tight_layout()
-    plt.savefig('perf-counters.pdf')
-    plt.close()
-    print('wrote perf-counters.pdf')
+    outname = f'perf-counters-{protocol}.pdf'
+    plt.savefig(outname)
+    plt.close(fig)
+    print(f'wrote {outname}')

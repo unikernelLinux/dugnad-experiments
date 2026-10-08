@@ -12,7 +12,12 @@ UPDATE_FRAC=0.1
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
 BENCH_TIME=180
+WARMUP_TIME=5
 TARGET_QPS=2000000
+
+# Percent-of-TARGET_QPS levels to profile, not just saturation -- extra
+# density near 100% to diagnose the latency hump just prior to saturation.
+LOAD_LEVEL_PCTS=(25 50 75 90 95 100)
 
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
@@ -206,6 +211,11 @@ run() {
 	local master_ip="${driver_ips[0]}"
 	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
 
+	# No --binary here: agents never read their own command-line binary
+	# flag when serving a benchmark round -- prep_agent() broadcasts a
+	# fresh options_t (including .binary) from the MASTER on every single
+	# mutilate invocation below, so these same persistent agents correctly
+	# follow whichever protocol each round's master invocation uses.
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
@@ -260,59 +270,95 @@ run() {
 				fin=$mc_ret
 			else
 				# Populate keyspace from the master only (SOL drops chars, hence ssh).
-				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then
-					# Start perf record on the target for the duration of the benchmark.
-					local perf_ssh_pid
-					perf_record_start perf_ssh_pid "$target_ssh" '$(pgrep memcached)' "/tmp/perf-${system}.data"
+					fin=0
+					# Compare ascii vs binary wire protocol -- modern literature
+					# reports binary as significantly faster client/server-side;
+					# this is the upcall-relevant question of whether that gap
+					# changes under upcall vs baseline. Same loaded keyspace for
+					# both (ascii/binary are just wire encodings of the same
+					# SET/GET commands), results (and flamegraphs) kept separate
+					# via the ${protocol} filename component below.
+					for protocol in "ascii" "binary"; do
+						local protocol_flag=""
+						[ "$protocol" == "binary" ] && protocol_flag="--binary"
 
-					# A bare "-q $TARGET_QPS -d 64" was tried and measured on
-					# real hardware: with 16 real agents attached, it topped
-					# out around 85-97K QPS (op_q pinned at 1.0 -- effectively
-					# no concurrency), nowhere near the target -- the same -d
-					# 64 open-loop-depth value that also caused a real agent
-					# segfault in memcached-cotenant.sh (fixed there via -d
-					# 8). Switching to -d 8 here too resolves the -q
-					# throughput cap, without giving up --save (--scan, the
-					# earlier workaround, doesn't support --save, so
-					# mutilate-${system}.stats was never written and
-					# cdf-comparison.pdf in plot() always found "no data").
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
-					fin=$?
+						for pct in "${LOAD_LEVEL_PCTS[@]}"; do
+							local qps=$(( TARGET_QPS * pct / 100 ))
 
-					# Signal perf to stop and finalize the output file.
-					perf_stop "$target_ssh" "$perf_ssh_pid"
+							# Background mutilate at this level, let it run
+							# through WARMUP_TIME before perf starts recording --
+							# perf record has no simple post-hoc way to drop an
+							# initial span of samples cleanly, so the warmup is
+							# excluded by starting the capture late instead.
+							#
+							# A bare "-q $TARGET_QPS -d 64" was tried and measured
+							# on real hardware: with 16 real agents attached, it
+							# topped out around 85-97K QPS (op_q pinned at 1.0 --
+							# effectively no concurrency), nowhere near the
+							# target -- the same -d 64 open-loop-depth value that
+							# also caused a real agent segfault in
+							# memcached-cotenant.sh (fixed there via -d 8).
+							# Switching to -d 8 here too resolves the -q
+							# throughput cap, without giving up --save (--scan,
+							# the earlier workaround, doesn't support --save, so
+							# mutilate-${system}.stats was never written and
+							# cdf-comparison.pdf in plot() always found "no data").
+							$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$((WARMUP_TIME + BENCH_TIME)) -q $qps --save=/tmp/mutilate-${system}-${protocol}-p${pct}.stats > /tmp/mutilate-${system}-${protocol}-p${pct}.out 2>&1" &
+							local bench_pid=$!
+
+							sleep $WARMUP_TIME
+
+							# Start perf record on the target for the
+							# steady-state portion of the benchmark.
+							local perf_ssh_pid
+							perf_record_start perf_ssh_pid "$target_ssh" '$(pgrep memcached)' "/tmp/perf-${system}-${protocol}-p${pct}.data"
+
+							sleep $BENCH_TIME
+
+							# Signal perf to stop and finalize the output file.
+							perf_stop "$target_ssh" "$perf_ssh_pid"
+
+							wait "$bench_pid"
+							fin=$?
+							[ "$fin" -ne "0" ] && break
+						done
+						[ "$fin" -ne "0" ] && break
+					done
 				else
 					fin=$load_ret
 				fi
 			fi
 
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perf-${system}.data" \
-					"perf-${system}.data"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${master_ip}:/tmp/mutilate-${system}.out" \
-					"mutilate-${system}.out"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
-					"mutilate-${system}.stats"
-				fin=$?
-			fi
+			for protocol in "ascii" "binary"; do
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${target_ip}:/tmp/perf-${system}-${protocol}-p*.data" \
+						.
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${master_ip}:/tmp/mutilate-${system}-${protocol}-p*.out" \
+						.
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${master_ip}:/tmp/mutilate-${system}-${protocol}-p*.stats" \
+						.
+					fin=$?
+				fi
+			done
 
 			sleep 5
 			cleanup "$node_target"
@@ -341,14 +387,18 @@ plot() {
 	pushd experiments/$EXP_NAME
 
 	for system in "upcall" "baseline"; do
-		if [ ! -f "perf-${system}.data" ]; then
-			echo "WARNING: perf-${system}.data not found, skipping" >&2
-			continue
-		fi
-		flamegraph_render "perf-${system}.data" "$vmlinux" \
-			"${symfs_base}/symfs-${system}/usr/bin/memcached" \
-			"flamegraph-${system}.svg" "memcached ${system}" "$flamegraph_dir"
-		echo "wrote flamegraph-${system}.svg"
+		for protocol in "ascii" "binary"; do
+			for pct in "${LOAD_LEVEL_PCTS[@]}"; do
+				if [ ! -f "perf-${system}-${protocol}-p${pct}.data" ]; then
+					echo "WARNING: perf-${system}-${protocol}-p${pct}.data not found, skipping" >&2
+					continue
+				fi
+				flamegraph_render "perf-${system}-${protocol}-p${pct}.data" "$vmlinux" \
+					"${symfs_base}/symfs-${system}/usr/bin/memcached" \
+					"flamegraph-${system}-${protocol}-p${pct}.svg" "memcached ${system} (${protocol}, ${pct}% load)" "$flamegraph_dir"
+				echo "wrote flamegraph-${system}-${protocol}-p${pct}.svg"
+			done
+		done
 	done
 
 	python3 "${script}"

@@ -400,6 +400,12 @@ run() {
 		fi
 		rm -f "$fifo"
 		mkfifo "$fifo"
+		# No --binary here: agents never read their own command-line binary
+		# flag when serving a benchmark round -- prep_agent() broadcasts a
+		# fresh options_t (including .binary) from the MASTER on every
+		# single mutilate invocation, so these same persistent agents
+		# correctly follow whichever protocol each round's master
+		# invocation uses.
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ip} \
 			"ulimit -n 65536; mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
 			< "$fifo" &
@@ -612,120 +618,138 @@ run() {
 
 					# Populate each instance's keyspace from its own master
 					# only (no agents attached, so it isn't redundantly
-					# reloaded on every agent).
-					$ssh_a "mutilate -s ${target_ip}:${MC_PORT_A} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					# reloaded on every agent) -- once per boot, not per
+					# protocol below: ascii/binary are just wire encodings
+					# of the same SET/GET commands, the stored data is
+					# identical either way.
+					$ssh_a "mutilate --binary -s ${target_ip}:${MC_PORT_A} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret_a=$?
-					$ssh_b "mutilate -s ${target_ip}:${MC_PORT_B} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh_b "mutilate --binary -s ${target_ip}:${MC_PORT_B} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret_b=$?
 
 					if [ "$load_ret_a" -eq "0" ] && [ "$load_ret_b" -eq "0" ]; then
-						# Two independent, concurrent mutilate runs — one per
-						# instance/port — so each reports its own throughput
-						# and latency. A single mutilate run spanning both
-						# servers would aggregate stats and hide whether one
-						# instance's load is affecting the other, which is
-						# the whole point of this experiment.
-						#
-						# The phase-shifted oscillation between A and B comes
-						# from oscillate() sending "add" steps to each
-						# sub-cluster's agents -- start it right before the
-						# timed benchmark calls and wait for it alongside them.
-						#
-						# -D bounds the master's own open-loop request depth.
-						# -d also sets every AGENT's depth: prep_agent() ships
-						# the master's options.depth to agents before applying
-						# -D's override (mutilate.cc ~342 vs ~376). -d 8 is a
-						# conservative, unverified value -- -d 64 segfaulted
-						# an agent on real hardware; root cause not found.
-						oscillate &
-						local osc_pid=$!
+						fin=0
+						# Compare ascii vs binary wire protocol -- modern
+						# literature reports binary as significantly faster
+						# client/server-side; this is the upcall-relevant
+						# question of whether that gap changes under upcall
+						# vs baseline. Results kept separate via the
+						# ${protocol} filename component below.
+						for protocol in "ascii" "binary"; do
+							local protocol_flag=""
+							[ "$protocol" == "binary" ] && protocol_flag="--binary"
 
-						# Also polls each instance's real cmd_get+cmd_set via
-						# its memcached "stats" response -- ground truth,
-						# unlike the .stats files (master's -Q side channel
-						# only). See cpu-sample.sh.
-						$target_ssh "nohup bash /tmp/cpu-sample.sh $pid_a $pid_b $MC_PORT_A $MC_PORT_B $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/cpu-${system}-${iter}.stats 2>&1 &"
+							# Two independent, concurrent mutilate runs — one per
+							# instance/port — so each reports its own throughput
+							# and latency. A single mutilate run spanning both
+							# servers would aggregate stats and hide whether one
+							# instance's load is affecting the other, which is
+							# the whole point of this experiment.
+							#
+							# The phase-shifted oscillation between A and B comes
+							# from oscillate() sending "add" steps to each
+							# sub-cluster's agents -- start it right before the
+							# timed benchmark calls and wait for it alongside them.
+							#
+							# -D bounds the master's own open-loop request depth.
+							# -d also sets every AGENT's depth: prep_agent() ships
+							# the master's options.depth to agents before applying
+							# -D's override (mutilate.cc ~342 vs ~376). -d 8 is a
+							# conservative, unverified value -- -d 64 segfaulted
+							# an agent on real hardware; root cause not found.
+							oscillate &
+							local osc_pid=$!
 
-						# Per-core upcall manager ownership over time -- only
-						# meaningful under upcall. mgr ids reset on reboot and
-						# A launches before B, so lower id = A (see core-sample.sh).
-						if [ "$system" == "upcall" ]; then
-							$target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; nohup bash /tmp/core-sample.sh $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/core-${iter}.stats 2>&1 &"
-						fi
+							# Also polls each instance's real cmd_get+cmd_set via
+							# its memcached "stats" response -- ground truth,
+							# unlike the .stats files (master's -Q side channel
+							# only). See cpu-sample.sh.
+							$target_ssh "nohup bash /tmp/cpu-sample.sh $pid_a $pid_b $MC_PORT_A $MC_PORT_B $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/cpu-${system}-${iter}-${protocol}.stats 2>&1 &"
 
-						$ssh_b "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-b.stats > /tmp/mutilate-${system}-${iter}-b.out 2>&1" &
-						local bench_b_pid=$!
+							# Per-core upcall manager ownership over time -- only
+							# meaningful under upcall. mgr ids reset on reboot and
+							# A launches before B, so lower id = A (see core-sample.sh).
+							if [ "$system" == "upcall" ]; then
+								$target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; nohup bash /tmp/core-sample.sh $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/core-${iter}-${protocol}.stats 2>&1 &"
+							fi
 
-						$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-a.stats > /tmp/mutilate-${system}-${iter}-a.out 2>&1"
-						local fin_a=$?
+							$ssh_b "ulimit -n 65536; mutilate $protocol_flag -s ${target_ip}:${MC_PORT_B} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-${protocol}-b.stats > /tmp/mutilate-${system}-${iter}-${protocol}-b.out 2>&1" &
+							local bench_b_pid=$!
 
-						wait $bench_b_pid
-						local fin_b=$?
+							$ssh_a "ulimit -n 65536; mutilate $protocol_flag -s ${target_ip}:${MC_PORT_A} -q $TARGET_QPS -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -Q 1000 --noload --save=/tmp/mutilate-${system}-${iter}-${protocol}-a.stats > /tmp/mutilate-${system}-${iter}-${protocol}-a.out 2>&1"
+							local fin_a=$?
 
-						kill "$osc_pid" 2>/dev/null
-						wait "$osc_pid" 2>/dev/null
-						$target_ssh "pkill -f cpu-${system}-${iter}.stats" 2>/dev/null
-						if [ "$system" == "upcall" ]; then
-							$target_ssh "pkill -f core-${iter}.stats" 2>/dev/null
-							# Age-at-steal histogram for this window (its first
-							# line echoes the steal_hold_ns actually in effect --
-							# built-in verification that the knob was applied).
-							$target_ssh "cat /sys/kernel/debug/upcall/steal_age > /tmp/steal-age-${iter}.txt"
-						fi
+							wait $bench_b_pid
+							local fin_b=$?
 
-						fin=$fin_a
-						[ "$fin" -eq "0" ] && fin=$fin_b
+							kill "$osc_pid" 2>/dev/null
+							wait "$osc_pid" 2>/dev/null
+							$target_ssh "pkill -f cpu-${system}-${iter}-${protocol}.stats" 2>/dev/null
+							if [ "$system" == "upcall" ]; then
+								$target_ssh "pkill -f core-${iter}-${protocol}.stats" 2>/dev/null
+								# Age-at-steal histogram for this window (its first
+								# line echoes the steal_hold_ns actually in effect --
+								# built-in verification that the knob was applied).
+								$target_ssh "cat /sys/kernel/debug/upcall/steal_age > /tmp/steal-age-${iter}-${protocol}.txt"
+							fi
+
+							fin=$fin_a
+							[ "$fin" -eq "0" ] && fin=$fin_b
+							[ "$fin" -ne "0" ] && break
+						done
 					else
 						fin=1
 					fi
 				fi
 
-				if [ "$fin" -eq "0" ]; then
-					for suffix in "a.stats" "a.out"; do
+				for protocol in "ascii" "binary"; do
+					if [ "$fin" -eq "0" ]; then
+						for suffix in "a.stats" "a.out"; do
+							sshpass -p root scp \
+								-o StrictHostKeyChecking=no \
+								-o UserKnownHostsFile=/dev/null \
+								"root@${master_ip_a}:/tmp/mutilate-${system}-${iter}-${protocol}-${suffix}" \
+								"mutilate-${system}-${iter}-${protocol}-${suffix}"
+							fin=$?
+							[ "$fin" -ne "0" ] && break
+						done
+					fi
+					if [ "$fin" -eq "0" ]; then
+						for suffix in "b.stats" "b.out"; do
+							sshpass -p root scp \
+								-o StrictHostKeyChecking=no \
+								-o UserKnownHostsFile=/dev/null \
+								"root@${master_ip_b}:/tmp/mutilate-${system}-${iter}-${protocol}-${suffix}" \
+								"mutilate-${system}-${iter}-${protocol}-${suffix}"
+							fin=$?
+							[ "$fin" -ne "0" ] && break
+						done
+					fi
+					if [ "$fin" -eq "0" ]; then
 						sshpass -p root scp \
 							-o StrictHostKeyChecking=no \
 							-o UserKnownHostsFile=/dev/null \
-							"root@${master_ip_a}:/tmp/mutilate-${system}-${iter}-${suffix}" \
-							"mutilate-${system}-${iter}-${suffix}"
+							"root@${target_ip}:/tmp/cpu-${system}-${iter}-${protocol}.stats" \
+							"cpu-${system}-${iter}-${protocol}.stats"
 						fin=$?
-						[ "$fin" -ne "0" ] && break
-					done
-				fi
-				if [ "$fin" -eq "0" ]; then
-					for suffix in "b.stats" "b.out"; do
+					fi
+					if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
 						sshpass -p root scp \
 							-o StrictHostKeyChecking=no \
 							-o UserKnownHostsFile=/dev/null \
-							"root@${master_ip_b}:/tmp/mutilate-${system}-${iter}-${suffix}" \
-							"mutilate-${system}-${iter}-${suffix}"
+							"root@${target_ip}:/tmp/core-${iter}-${protocol}.stats" \
+							"core-${iter}-${protocol}.stats"
 						fin=$?
-						[ "$fin" -ne "0" ] && break
-					done
-				fi
-				if [ "$fin" -eq "0" ]; then
-					sshpass -p root scp \
-						-o StrictHostKeyChecking=no \
-						-o UserKnownHostsFile=/dev/null \
-						"root@${target_ip}:/tmp/cpu-${system}-${iter}.stats" \
-						"cpu-${system}-${iter}.stats"
-					fin=$?
-				fi
-				if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
-					sshpass -p root scp \
-						-o StrictHostKeyChecking=no \
-						-o UserKnownHostsFile=/dev/null \
-						"root@${target_ip}:/tmp/core-${iter}.stats" \
-						"core-${iter}.stats"
-					fin=$?
-				fi
-				if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
-					sshpass -p root scp \
-						-o StrictHostKeyChecking=no \
-						-o UserKnownHostsFile=/dev/null \
-						"root@${target_ip}:/tmp/steal-age-${iter}.txt" \
-						"steal-age-${iter}.txt"
-					fin=$?
-				fi
+					fi
+					if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
+						sshpass -p root scp \
+							-o StrictHostKeyChecking=no \
+							-o UserKnownHostsFile=/dev/null \
+							"root@${target_ip}:/tmp/steal-age-${iter}-${protocol}.txt" \
+							"steal-age-${iter}-${protocol}.txt"
+						fin=$?
+					fi
+				done
 
 				sleep 5
 				cleanup "$node_target"

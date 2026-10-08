@@ -235,7 +235,7 @@ run() {
 					fin=$mc_ret
 				else
 					# Populate keyspace from the master only (SOL drops chars, hence ssh).
-					$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
@@ -247,12 +247,12 @@ run() {
 							[ "$fin" -ne "0" ] && break
 							for ((i = 1; i < num_drivers; i++)); do
 								sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-									"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+									"ulimit -n 65536; nohup mutilate --binary -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 							done
 							sleep 1
 
 							local output="mutilate-${system}-${qps}-${iter}.out"
-							$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 64 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --qps=$qps > /tmp/$output 2>&1"
+							$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 32 -d 64 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --qps=$qps > /tmp/$output 2>&1"
 							fin=$?
 
 							if [ "$fin" -eq "0" ]; then

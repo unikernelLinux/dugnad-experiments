@@ -12,7 +12,12 @@ UPDATE_FRAC=0.1
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
 BENCH_TIME=180
+WARMUP_TIME=5
 TARGET_QPS=2000000
+
+# Percent-of-TARGET_QPS levels to profile, not just saturation -- extra
+# density near 100% to diagnose the latency hump just prior to saturation.
+LOAD_LEVEL_PCTS=(25 50 75 90 95 100)
 
 # Hardware/software counters sampled on the target's memcached process for
 # the duration of the saturated benchmark, via `perf stat`. Grounded in
@@ -223,6 +228,11 @@ run() {
 	local master_ip="${driver_ips[0]}"
 	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
 
+	# No --binary here: agents never read their own command-line binary
+	# flag when serving a benchmark round -- prep_agent() broadcasts a
+	# fresh options_t (including .binary) from the MASTER on every single
+	# mutilate invocation below, so these same persistent agents correctly
+	# follow whichever protocol each round's master invocation uses.
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
@@ -277,52 +287,86 @@ run() {
 				fin=$mc_ret
 			else
 				# Populate keyspace from the master only (SOL drops chars, hence ssh).
-				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then
-					# Start perf stat on the target for the duration of the
-					# benchmark, counting PERF_EVENTS system-wide (upcall runs
-					# much of its work in per-cpu kernel workers, not the
-					# memcached process).
-					local perfstat_ssh_pid
-					perf_stat_start_system perfstat_ssh_pid "$target_ssh" "$PERF_EVENTS" \
-						"/tmp/perfstat-${system}.csv"
+					fin=0
+					# Compare ascii vs binary wire protocol -- modern literature
+					# reports binary as significantly faster client/server-side;
+					# this is the upcall-relevant question of whether that gap
+					# changes under upcall vs baseline. Same loaded keyspace for
+					# both (ascii/binary are just wire encodings of the same
+					# SET/GET commands), results kept separate via the
+					# ${protocol} filename component below.
+					for protocol in "ascii" "binary"; do
+						local protocol_flag=""
+						[ "$protocol" == "binary" ] && protocol_flag="--binary"
 
-					$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 16 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --save=/tmp/mutilate-${system}.stats > /tmp/mutilate-${system}.out 2>&1"
-					fin=$?
+						for pct in "${LOAD_LEVEL_PCTS[@]}"; do
+							local qps=$(( TARGET_QPS * pct / 100 ))
 
-					# Signal perf stat to stop and finalize the output file.
-					perf_stop "$target_ssh" "$perfstat_ssh_pid"
+							# Background mutilate at this level, let it run
+							# through WARMUP_TIME before perf starts counting --
+							# perf stat aggregates over its whole capture window
+							# (no per-sample timestamp to filter post-hoc, unlike
+							# memcached.sh's --save data), so the warmup has to be
+							# excluded by starting the capture late instead.
+							$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 32 -d 16 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$((WARMUP_TIME + BENCH_TIME)) -q $qps --save=/tmp/mutilate-${system}-${protocol}-p${pct}.stats > /tmp/mutilate-${system}-${protocol}-p${pct}.out 2>&1" &
+							local bench_pid=$!
+
+							sleep $WARMUP_TIME
+
+							# Start perf stat on the target for the steady-state
+							# portion of the benchmark, counting PERF_EVENTS
+							# system-wide (upcall runs much of its work in
+							# per-cpu kernel workers, not the memcached process).
+							local perfstat_ssh_pid
+							perf_stat_start_system perfstat_ssh_pid "$target_ssh" "$PERF_EVENTS" \
+								"/tmp/perfstat-${system}-${protocol}-p${pct}.csv"
+
+							sleep $BENCH_TIME
+
+							# Signal perf stat to stop and finalize the output file.
+							perf_stop "$target_ssh" "$perfstat_ssh_pid"
+
+							wait "$bench_pid"
+							fin=$?
+							[ "$fin" -ne "0" ] && break
+						done
+						[ "$fin" -ne "0" ] && break
+					done
 				else
 					fin=$load_ret
 				fi
 			fi
 
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perfstat-${system}.csv" \
-					"perfstat-${system}.csv"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${master_ip}:/tmp/mutilate-${system}.out" \
-					"mutilate-${system}.out"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${master_ip}:/tmp/mutilate-${system}.stats" \
-					"mutilate-${system}.stats"
-				fin=$?
-			fi
+			for protocol in "ascii" "binary"; do
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${target_ip}:/tmp/perfstat-${system}-${protocol}-p*.csv" \
+						.
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${master_ip}:/tmp/mutilate-${system}-${protocol}-p*.out" \
+						.
+					fin=$?
+				fi
+				if [ "$fin" -eq "0" ]; then
+					sshpass -p root scp \
+						-o StrictHostKeyChecking=no \
+						-o UserKnownHostsFile=/dev/null \
+						"root@${master_ip}:/tmp/mutilate-${system}-${protocol}-p*.stats" \
+						.
+					fin=$?
+				fi
+			done
 
 			sleep 5
 			cleanup "$node_target"

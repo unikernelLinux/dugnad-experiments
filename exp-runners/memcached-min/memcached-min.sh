@@ -200,7 +200,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate --binary -T $DRIVER_THREADS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
@@ -249,11 +249,11 @@ run() {
 					fin=$mc_ret
 				else
 					# Populate keyspace from the master only (SOL drops chars, hence ssh).
-					$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$ssh "ulimit -n 65536; mutilate -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
 						fin=$?
 					else
 						fin=$load_ret

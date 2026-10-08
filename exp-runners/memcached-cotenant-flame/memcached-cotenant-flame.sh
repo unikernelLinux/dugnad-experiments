@@ -266,7 +266,12 @@ run() {
 	# No live shape adjustment at steady max load -- agents just start once,
 	# the plain way memcached.sh/memcached-flame.sh do (unlike
 	# memcached-cotenant.sh's persistent-FIFO agent-control channel, which
-	# only exists to support live "add" commands).
+	# only exists to support live "add" commands). No --binary here either:
+	# agents never read their own command-line binary flag when serving a
+	# benchmark round -- prep_agent() broadcasts a fresh options_t
+	# (including .binary) from the MASTER on every single mutilate
+	# invocation below, so these same persistent agents correctly follow
+	# whichever protocol each round's master invocation uses.
 	local agent_flags_a="" agent_flags_b=""
 	for ((i = 1; i < ${#drivers_a[@]}; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ips_a[$i]} \
@@ -343,81 +348,98 @@ run() {
 
 				# Populate each instance's keyspace from its own master
 				# only (no agents attached, so it isn't redundantly
-				# reloaded on every agent).
-				$ssh_a "mutilate -s ${target_ip}:${MC_PORT_A} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				# reloaded on every agent) -- once per boot, not per
+				# protocol below: ascii/binary are just wire encodings of
+				# the same SET/GET commands, the stored data is identical.
+				$ssh_a "mutilate --binary -s ${target_ip}:${MC_PORT_A} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret_a=$?
-				$ssh_b "mutilate -s ${target_ip}:${MC_PORT_B} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh_b "mutilate --binary -s ${target_ip}:${MC_PORT_B} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret_b=$?
 
 				if [ "$load_ret_a" -eq "0" ] && [ "$load_ret_b" -eq "0" ]; then
-					# Two concurrent perf record captures, one per
-					# instance's memcached pid -- perf_stop signals both
-					# (both processes are literally named "perf" on the
-					# target) with a single pkill.
-					local perf_ssh_pid_a perf_ssh_pid_b
-					perf_record_start perf_ssh_pid_a "$target_ssh" "$pid_a" "/tmp/perf-${system}-a.data"
-					perf_record_start perf_ssh_pid_b "$target_ssh" "$pid_b" "/tmp/perf-${system}-b.data"
+					fin=0
+					# Compare ascii vs binary wire protocol -- modern
+					# literature reports binary as significantly faster
+					# client/server-side; this is the upcall-relevant
+					# question of whether that gap changes under upcall vs
+					# baseline. Results (and flamegraphs) kept separate via
+					# the ${protocol} filename component below.
+					for protocol in "ascii" "binary"; do
+						local protocol_flag=""
+						[ "$protocol" == "binary" ] && protocol_flag="--binary"
 
-					# Two independent, concurrent mutilate runs — one per
-					# instance/port — so each reports its own throughput
-					# and latency, at a steady, symmetric max-demand
-					# target (no oscillation).
-					$ssh_b "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_B} -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_b $measure_qps_flag_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --noload --save=/tmp/mutilate-${system}-b.stats > /tmp/mutilate-${system}-b.out 2>&1" &
-					local bench_b_pid=$!
+						# Two concurrent perf record captures, one per
+						# instance's memcached pid -- perf_stop signals both
+						# (both processes are literally named "perf" on the
+						# target) with a single pkill.
+						local perf_ssh_pid_a perf_ssh_pid_b
+						perf_record_start perf_ssh_pid_a "$target_ssh" "$pid_a" "/tmp/perf-${system}-${protocol}-a.data"
+						perf_record_start perf_ssh_pid_b "$target_ssh" "$pid_b" "/tmp/perf-${system}-${protocol}-b.data"
 
-					$ssh_a "ulimit -n 65536; mutilate -s ${target_ip}:${MC_PORT_A} -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_a $measure_qps_flag_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --noload --save=/tmp/mutilate-${system}-a.stats > /tmp/mutilate-${system}-a.out 2>&1"
-					local fin_a=$?
+						# Two independent, concurrent mutilate runs — one per
+						# instance/port — so each reports its own throughput
+						# and latency, at a steady, symmetric max-demand
+						# target (no oscillation).
+						$ssh_b "ulimit -n 65536; mutilate $protocol_flag -s ${target_ip}:${MC_PORT_B} -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_b $measure_qps_flag_b -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --noload --save=/tmp/mutilate-${system}-${protocol}-b.stats > /tmp/mutilate-${system}-${protocol}-b.out 2>&1" &
+						local bench_b_pid=$!
 
-					wait $bench_b_pid
-					local fin_b=$?
+						$ssh_a "ulimit -n 65536; mutilate $protocol_flag -s ${target_ip}:${MC_PORT_A} -D 32 -d 8 -C $DRIVER_CONNS $agent_flags_a $measure_qps_flag_a -u $UPDATE_FRAC -i $IADIST --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $TARGET_QPS --noload --save=/tmp/mutilate-${system}-${protocol}-a.stats > /tmp/mutilate-${system}-${protocol}-a.out 2>&1"
+						local fin_a=$?
 
-					perf_stop "$target_ssh" "$perf_ssh_pid_a" "$perf_ssh_pid_b"
+						wait $bench_b_pid
+						local fin_b=$?
 
-					fin=$fin_a
-					[ "$fin" -eq "0" ] && fin=$fin_b
+						perf_stop "$target_ssh" "$perf_ssh_pid_a" "$perf_ssh_pid_b"
+
+						fin=$fin_a
+						[ "$fin" -eq "0" ] && fin=$fin_b
+						[ "$fin" -ne "0" ] && break
+					done
 				else
 					fin=1
 				fi
 			fi
 
-			if [ "$fin" -eq "0" ]; then
-				for suffix in "a.stats" "a.out"; do
+			for protocol in "ascii" "binary"; do
+				if [ "$fin" -eq "0" ]; then
+					for suffix in "a.stats" "a.out"; do
+						sshpass -p root scp \
+							-o StrictHostKeyChecking=no \
+							-o UserKnownHostsFile=/dev/null \
+							"root@${master_ip_a}:/tmp/mutilate-${system}-${protocol}-${suffix}" \
+							"mutilate-${system}-${protocol}-${suffix}"
+						fin=$?
+						[ "$fin" -ne "0" ] && break
+					done
+				fi
+				if [ "$fin" -eq "0" ]; then
+					for suffix in "b.stats" "b.out"; do
+						sshpass -p root scp \
+							-o StrictHostKeyChecking=no \
+							-o UserKnownHostsFile=/dev/null \
+							"root@${master_ip_b}:/tmp/mutilate-${system}-${protocol}-${suffix}" \
+							"mutilate-${system}-${protocol}-${suffix}"
+						fin=$?
+						[ "$fin" -ne "0" ] && break
+					done
+				fi
+				if [ "$fin" -eq "0" ]; then
 					sshpass -p root scp \
 						-o StrictHostKeyChecking=no \
 						-o UserKnownHostsFile=/dev/null \
-						"root@${master_ip_a}:/tmp/mutilate-${system}-${suffix}" \
-						"mutilate-${system}-${suffix}"
+						"root@${target_ip}:/tmp/perf-${system}-${protocol}-a.data" \
+						"perf-${system}-${protocol}-a.data"
 					fin=$?
-					[ "$fin" -ne "0" ] && break
-				done
-			fi
-			if [ "$fin" -eq "0" ]; then
-				for suffix in "b.stats" "b.out"; do
+				fi
+				if [ "$fin" -eq "0" ]; then
 					sshpass -p root scp \
 						-o StrictHostKeyChecking=no \
 						-o UserKnownHostsFile=/dev/null \
-						"root@${master_ip_b}:/tmp/mutilate-${system}-${suffix}" \
-						"mutilate-${system}-${suffix}"
+						"root@${target_ip}:/tmp/perf-${system}-${protocol}-b.data" \
+						"perf-${system}-${protocol}-b.data"
 					fin=$?
-					[ "$fin" -ne "0" ] && break
-				done
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perf-${system}-a.data" \
-					"perf-${system}-a.data"
-				fin=$?
-			fi
-			if [ "$fin" -eq "0" ]; then
-				sshpass -p root scp \
-					-o StrictHostKeyChecking=no \
-					-o UserKnownHostsFile=/dev/null \
-					"root@${target_ip}:/tmp/perf-${system}-b.data" \
-					"perf-${system}-b.data"
-				fin=$?
-			fi
+				fi
+			done
 
 			sleep 5
 			cleanup "$node_target"
@@ -450,15 +472,17 @@ plot() {
 		# registration (inside flamegraph_render) only needs to happen
 		# once per system, but calling it again for the second instance
 		# is harmless (keyed by build-id).
-		for instance in "a" "b"; do
-			if [ ! -f "perf-${system}-${instance}.data" ]; then
-				echo "WARNING: perf-${system}-${instance}.data not found, skipping" >&2
-				continue
-			fi
-			flamegraph_render "perf-${system}-${instance}.data" "$vmlinux" \
-				"${symfs_base}/symfs-${system}/usr/bin/memcached" \
-				"flamegraph-${system}-${instance}.svg" "memcached ${system} (instance ${instance})" "$flamegraph_dir"
-			echo "wrote flamegraph-${system}-${instance}.svg"
+		for protocol in "ascii" "binary"; do
+			for instance in "a" "b"; do
+				if [ ! -f "perf-${system}-${protocol}-${instance}.data" ]; then
+					echo "WARNING: perf-${system}-${protocol}-${instance}.data not found, skipping" >&2
+					continue
+				fi
+				flamegraph_render "perf-${system}-${protocol}-${instance}.data" "$vmlinux" \
+					"${symfs_base}/symfs-${system}/usr/bin/memcached" \
+					"flamegraph-${system}-${protocol}-${instance}.svg" "memcached ${system} ${protocol} (instance ${instance})" "$flamegraph_dir"
+				echo "wrote flamegraph-${system}-${protocol}-${instance}.svg"
+			done
 		done
 	done
 

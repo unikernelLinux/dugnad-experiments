@@ -6,6 +6,11 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 SYSTEMS = ['baseline-static', 'baseline-shared', 'baseline-cgroup', 'upcall']
+# ascii vs binary wire protocol -- kept as fully separate plots (separate
+# output files per protocol), not overlaid, so a protocol-driven shift in
+# the baseline/upcall comparison itself isn't visually muddled together
+# with it.
+PROTOCOLS = ['ascii', 'binary']
 ITERS = [1, 2, 3]
 INSTANCES = ['a', 'b']
 CDF_POINTS = 2000
@@ -77,6 +82,8 @@ def bucket_latency(df, agg='mean'):
     grouped = df.groupby(bucket)['latency']
     if agg == 'p99':
         return grouped.quantile(0.99)
+    if agg == 'p999':
+        return grouped.quantile(0.999)
     return grouped.mean()
 
 
@@ -129,6 +136,7 @@ def requested_qps_schedule(instance):
     # instance A vs B throughput asymmetry, see memcached-cotenant.sh's
     # SHAPE_DELTA comment) -- clamped to 0 there as a defensive fallback,
     # though SHAPE_DELTA is chosen to keep shape(t) comfortably below 1.
+    # Protocol-independent (ascii/binary don't change the requested load).
     times, deltas = shape_schedule(instance)
     base = TARGET_QPS - MEASURE_QPS
     values = [max(0.0, base * (1 - (FB_IA_SHAPE + d)) / (1 - FB_IA_SHAPE))
@@ -146,7 +154,7 @@ def load_cpu_samples(path):
                         dtype=np.float64)
 
 
-def _bucket_rate_from_cpu_sample(system, col):
+def _bucket_rate_from_cpu_sample(system, protocol, col):
     # Shared helper: diff a cumulative column from cpu-sample.sh's output
     # between consecutive raw samples, divide by wall-clock time elapsed,
     # bucket by TIME_BUCKET_SECONDS, and average across the iterations
@@ -155,7 +163,7 @@ def _bucket_rate_from_cpu_sample(system, col):
     # that fewer iterations actually reached (e.g. one that ended early).
     rates = []
     for it in ITERS:
-        path = f'cpu-{system}-{it}.stats'
+        path = f'cpu-{system}-{it}-{protocol}.stats'
         if not os.path.exists(path):
             continue
         df = load_cpu_samples(path)
@@ -173,15 +181,15 @@ def _bucket_rate_from_cpu_sample(system, col):
     return pd.concat(rates, axis=1).mean(axis=1).sort_index()
 
 
-def bucket_cpu_cores(system, instance):
+def bucket_cpu_cores(system, protocol, instance):
     # Converts cumulative /proc/<pid>/stat utime+stime jiffies into cores
     # used per TIME_BUCKET_SECONDS bucket.
     col = 'jiffies_a' if instance == 'a' else 'jiffies_b'
-    rate = _bucket_rate_from_cpu_sample(system, col)
+    rate = _bucket_rate_from_cpu_sample(system, protocol, col)
     return None if rate is None else rate / CLK_TCK
 
 
-def bucket_real_qps(system, instance):
+def bucket_real_qps(system, protocol, instance):
     # Achieved QPS per TIME_BUCKET_SECONDS bucket, from each memcached
     # instance's own real cumulative cmd_get+cmd_set counters (polled by
     # cpu-sample.sh via the memcached "stats" protocol) -- ground truth,
@@ -192,13 +200,13 @@ def bucket_real_qps(system, instance):
     # (confirmed 2026-08-29 -- see memcached-cotenant.sh's TARGET_QPS
     # comment history).
     col = 'reqs_a' if instance == 'a' else 'reqs_b'
-    return _bucket_rate_from_cpu_sample(system, col)
+    return _bucket_rate_from_cpu_sample(system, protocol, col)
 
 
-def load_all_iters(system, instance):
+def load_all_iters(system, protocol, instance):
     frames = []
     for it in ITERS:
-        path = f'mutilate-{system}-{it}-{instance}.stats'
+        path = f'mutilate-{system}-{it}-{protocol}-{instance}.stats'
         if not os.path.exists(path):
             continue
         print(f'loading {path} …', flush=True)
@@ -206,12 +214,12 @@ def load_all_iters(system, instance):
     return pd.concat(frames, ignore_index=True) if frames else None
 
 
-def load_core_samples(it):
-    # core-{it}.stats: "T <t>" header, then per-CPU lines from
+def load_core_samples(it, protocol):
+    # core-{it}-{protocol}.stats: "T <t>" header, then per-CPU lines from
     # core-sample.sh: "cpu N: free|mgr M[ (flag)]" (ownership) and
     # "softirq N: S" (cumulative /proc/stat softirq jiffies for that CPU at
     # the same snapshot) -- merged into one row per (t, cpu). Upcall-only.
-    path = f'core-{it}.stats'
+    path = f'core-{it}-{protocol}.stats'
     if not os.path.exists(path):
         return None
     owners = {}
@@ -249,7 +257,7 @@ def _mgr_ab(df):
     return mgr_a, mgr_b
 
 
-def bucket_softirq_cores(system):
+def bucket_softirq_cores(system, protocol):
     # Per-instance cores'-worth of softirq (NIC RX/TX processing) time,
     # attributed by whichever manager owned each CPU at each core-sample.sh
     # snapshot. Not included in bucket_cpu_cores (memcached's own
@@ -261,7 +269,7 @@ def bucket_softirq_cores(system):
         return None, None
     a_rates, b_rates = [], []
     for it in ITERS:
-        df = load_core_samples(it)
+        df = load_core_samples(it, protocol)
         if df is None or df['softirq'].isna().all():
             continue
         mgr_a, mgr_b = _mgr_ab(df)
@@ -278,275 +286,283 @@ def bucket_softirq_cores(system):
     return a_out, b_out
 
 
-# --- Latency CDF (aggregate over the whole run), one plot per instance,
-# all 4 systems overlaid -- unchanged from before. ---
-for instance in INSTANCES:
-    fig, ax = plt.subplots()
-    any_data = False
-
-    for system in SYSTEMS:
-        df = load_all_iters(system, instance)
-        if df is None:
-            print(f'no stats files found for {system}/{instance}, skipping')
-            continue
-
-        any_data = True
-        lat = df['latency'].to_numpy()
-        quantiles = np.linspace(0, 1, CDF_POINTS)
-        cdf_vals = np.quantile(lat, quantiles)
-        avg_val = float(lat.mean())
-        p99_val = float(np.quantile(lat, 0.99))
-
-        color = COLORS[system]
-        ax.plot(cdf_vals, quantiles, color=color, linewidth=1.5, label=system)
-        ax.axvline(avg_val, color=color, linestyle='--', alpha=0.7,
-                   label=f'{system} avg = {avg_val:.1f} µs')
-        ax.axvline(p99_val, color=color, linestyle=':', alpha=0.7,
-                   label=f'{system} p99 = {p99_val:.1f} µs')
-
-    if not any_data:
-        print(f'no data found for instance {instance}')
-        plt.close(fig)
-        continue
-
-    ax.set_xlabel('Read latency (µs)')
-    ax.set_ylabel('Cumulative probability')
-    ax.set_title(f'Latency CDF — instance {instance} — co-tenancy comparison')
-    ax.legend(fontsize='small')
-    plt.tight_layout()
-    outname = f'cdf-comparison-{instance}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
-
-# --- Latency over time, one plot per instance, all 4 systems overlaid.
-# This is the plot that actually shows whether upcall tracks the
-# oscillating, anti-phase load better than a fixed CPU split -- the CDF
-# above pools the whole run together and hides exactly this. ---
-for instance in INSTANCES:
-    fig, ax = plt.subplots()
-    any_data = False
-
-    for system in SYSTEMS:
-        df = load_all_iters(system, instance)
-        if df is None:
-            continue
-        any_data = True
-        p99_by_bucket = bucket_latency(df, agg='p99')
-        color = COLORS[system]
-        ax.plot(p99_by_bucket.index, p99_by_bucket.values, color=color,
-                 linewidth=1.5, label=system)
-
-    if not any_data:
-        print(f'no data found for instance {instance} time series')
-        plt.close(fig)
-        continue
-
-    ax.set_xlabel('Time since iteration start (s)')
-    ax.set_ylabel(f'p99 read latency per {TIME_BUCKET_SECONDS}s bucket (µs)')
-    ax.set_title(f'Latency over time — instance {instance} — co-tenancy comparison')
-    ax.legend(fontsize='small')
-    plt.tight_layout()
-    outname = f'latency-over-time-{instance}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
-
-# --- Achieved throughput over time, one plot per instance, all 4 systems
-# overlaid, with the requested-QPS schedule drawn as a reference curve on a
-# secondary axis (identical across systems by construction -- drawn once,
-# not per system). This is the plot that most directly speaks to the
-# redistribution hypothesis: if upcall can shift capacity between the two
-# instances faster/more dynamically than a static or cgroup split, its
-# achieved-QPS curve should track the requested-QPS schedule more tightly
-# (less lag, less clipping at the peaks/troughs) than the baselines' do. ---
-for instance in INSTANCES:
-    fig, ax = plt.subplots()
-    any_data = False
-
-    for system in SYSTEMS:
-        qps_by_bucket = bucket_real_qps(system, instance)
-        if qps_by_bucket is None:
-            continue
-        any_data = True
-        color = COLORS[system]
-        ax.plot(qps_by_bucket.index, qps_by_bucket.values, color=color,
-                 linewidth=1.5, label=system)
-
-    if not any_data:
-        print(f'no data found for instance {instance} throughput time series')
-        plt.close(fig)
-        continue
-
-    sched_t, sched_v = requested_qps_schedule(instance)
-    ax2 = ax.twinx()
-    ax2.plot(sched_t, sched_v, color='0.4', linestyle='--', linewidth=1,
-              label='requested QPS (schedule)')
-    ax2.set_ylabel('requested QPS')
-
-    ax.set_xlabel('Time since iteration start (s)')
-    ax.set_ylabel(f'achieved QPS per {TIME_BUCKET_SECONDS}s bucket')
-    ax.set_title(f'Throughput over time — instance {instance} — co-tenancy comparison')
-    lines1, labels1 = ax.get_legend_handles_labels()
-    lines2, labels2 = ax2.get_legend_handles_labels()
-    ax.legend(lines1 + lines2, labels1 + labels2, fontsize='small')
-    plt.tight_layout()
-    outname = f'throughput-over-time-{instance}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
-
-# --- Redistribution figure, one per system: demand, achieved throughput,
-# p99 latency (with an SLO line), and actual CPU allocation, stacked on a
-# shared time axis, instances A/B overlaid on each panel. This is the plot
-# built specifically to speak to the redistribution hypothesis -- the panels
-# above compare systems one signal at a time; this compares signals within
-# one system so a reader can see whether a demand change is actually
-# followed (not just "does latency look different between systems") by a
-# throughput response, a CPU reallocation, and only a latency cost where the
-# other two lag. Kept alongside the plots above rather than replacing them --
-# those are still the easier way to compare all 4 systems on one signal. ---
-for system in SYSTEMS:
-    qps_a = bucket_real_qps(system, 'a')
-    qps_b = bucket_real_qps(system, 'b')
-    if qps_a is None and qps_b is None:
-        print(f'no data found for system {system} redistribution figure')
-        continue
-
-    lat_a_df = load_all_iters(system, 'a')
-    lat_b_df = load_all_iters(system, 'b')
-    p99_a = bucket_latency(lat_a_df, agg='p99') if lat_a_df is not None else None
-    p99_b = bucket_latency(lat_b_df, agg='p99') if lat_b_df is not None else None
-
-    cpu_a = bucket_cpu_cores(system, 'a')
-    cpu_b = bucket_cpu_cores(system, 'b')
-
-    demand_a_t, demand_a_v = requested_qps_schedule('a')
-    demand_b_t, demand_b_v = requested_qps_schedule('b')
-
-    fig, (ax_demand, ax_qps, ax_lat, ax_cpu) = plt.subplots(
-        4, 1, sharex=True, figsize=(8, 11))
-
-    ax_demand.plot(demand_a_t, demand_a_v, color=INSTANCE_COLORS['a'], label='instance a')
-    ax_demand.plot(demand_b_t, demand_b_v, color=INSTANCE_COLORS['b'], label='instance b')
-    ax_demand.set_ylabel('requested QPS')
-    ax_demand.legend(fontsize='small')
-
-    if qps_a is not None:
-        ax_qps.plot(qps_a.index, qps_a.values, color=INSTANCE_COLORS['a'], label='instance a')
-    if qps_b is not None:
-        ax_qps.plot(qps_b.index, qps_b.values, color=INSTANCE_COLORS['b'], label='instance b')
-    ax_qps.set_ylabel(f'achieved QPS\nper {TIME_BUCKET_SECONDS}s bucket')
-
-    if p99_a is not None:
-        ax_lat.plot(p99_a.index, p99_a.values, color=INSTANCE_COLORS['a'], label='instance a')
-    if p99_b is not None:
-        ax_lat.plot(p99_b.index, p99_b.values, color=INSTANCE_COLORS['b'], label='instance b')
-    ax_lat.axhline(SLO_US, color='0.3', linestyle=':', linewidth=1,
-                    label=f'SLO = {SLO_US}µs')
-    ax_lat.set_ylabel('p99 latency (µs)')
-
-    if cpu_a is not None:
-        ax_cpu.plot(cpu_a.index, cpu_a.values, color=INSTANCE_COLORS['a'], label='instance a')
-    else:
-        print(f'no cpu-{system}-*.stats found, CPU panel will be empty')
-    if cpu_b is not None:
-        ax_cpu.plot(cpu_b.index, cpu_b.values, color=INSTANCE_COLORS['b'], label='instance b')
-
-    # +softirq overlay (upcall only, dashed): memcached's own CPU time
-    # (solid lines above) never includes softirq (NIC RX/TX processing) --
-    # this adds it back in, per instance, attributed by whichever manager
-    # owned each core at each core-sample.sh snapshot. Compares against
-    # core-ownership-upcall.pdf's cores-owned count: if "process + softirq"
-    # tracks ownership much better than "process" alone did, the gap
-    # between owned and used cores is softirq load, not wasted allocation.
-    softirq_a, softirq_b = bucket_softirq_cores(system)
-    if cpu_a is not None and softirq_a is not None:
-        total_a = cpu_a.add(softirq_a, fill_value=0)
-        ax_cpu.plot(total_a.index, total_a.values, color=INSTANCE_COLORS['a'],
-                    linestyle='--', linewidth=1, label='instance a (+softirq)')
-    if cpu_b is not None and softirq_b is not None:
-        total_b = cpu_b.add(softirq_b, fill_value=0)
-        ax_cpu.plot(total_b.index, total_b.values, color=INSTANCE_COLORS['b'],
-                    linestyle='--', linewidth=1, label='instance b (+softirq)')
-
-    ax_cpu.set_ylabel('CPU cores used')
-    ax_cpu.set_xlabel('Time since iteration start (s)')
-    ax_cpu.legend(fontsize='small')
-
-    fig.suptitle(f'{system} — demand, throughput, latency, CPU allocation over time')
-    plt.tight_layout()
-    outname = f'redistribution-{system}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
-
-# --- Instance A vs instance B, one plot per system -- verifies the
-# phase-offset relationship actually materialized (A's and B's curves
-# should move together for half of each ramp and apart for the other half,
-# per the quarter-period offset in memcached-cotenant.sh) independent of
-# the baseline/upcall comparison above. ---
-for system in SYSTEMS:
-    fig, ax = plt.subplots()
-    any_data = False
-
+for protocol in PROTOCOLS:
+    # --- Latency CDF (aggregate over the whole run), one plot per instance,
+    # all 4 systems overlaid. ---
     for instance in INSTANCES:
-        df = load_all_iters(system, instance)
+        fig, ax = plt.subplots()
+        any_data = False
+
+        for system in SYSTEMS:
+            df = load_all_iters(system, protocol, instance)
+            if df is None:
+                print(f'no stats files found for {system}/{protocol}/{instance}, skipping')
+                continue
+
+            any_data = True
+            lat = df['latency'].to_numpy()
+            quantiles = np.linspace(0, 1, CDF_POINTS)
+            cdf_vals = np.quantile(lat, quantiles)
+            avg_val = float(lat.mean())
+            p99_val = float(np.quantile(lat, 0.99))
+
+            color = COLORS[system]
+            ax.plot(cdf_vals, quantiles, color=color, linewidth=1.5, label=system)
+            ax.axvline(avg_val, color=color, linestyle='--', alpha=0.7,
+                       label=f'{system} avg = {avg_val:.1f} µs')
+            ax.axvline(p99_val, color=color, linestyle=':', alpha=0.7,
+                       label=f'{system} p99 = {p99_val:.1f} µs')
+
+        if not any_data:
+            print(f'no data found for instance {instance}/{protocol}')
+            plt.close(fig)
+        else:
+            ax.set_xlabel('Read latency (µs)')
+            ax.set_ylabel('Cumulative probability')
+            ax.set_title(f'Latency CDF — instance {instance} — co-tenancy comparison ({protocol})')
+            ax.legend(fontsize='small')
+            plt.tight_layout()
+            outname = f'cdf-comparison-{instance}-{protocol}.pdf'
+            plt.savefig(outname)
+            plt.close(fig)
+            print(f'wrote {outname}')
+
+    # --- Latency over time, one plot per instance, all 4 systems overlaid.
+    # This is the plot that actually shows whether upcall tracks the
+    # oscillating, anti-phase load better than a fixed CPU split -- the CDF
+    # above pools the whole run together and hides exactly this. ---
+    for instance in INSTANCES:
+        fig, ax = plt.subplots()
+        any_data = False
+
+        for system in SYSTEMS:
+            df = load_all_iters(system, protocol, instance)
+            if df is None:
+                continue
+            any_data = True
+            p99_by_bucket = bucket_latency(df, agg='p99')
+            p999_by_bucket = bucket_latency(df, agg='p999')
+            color = COLORS[system]
+            ax.plot(p99_by_bucket.index, p99_by_bucket.values, color=color,
+                     linewidth=1.5, label=system)
+            ax.plot(p999_by_bucket.index, p999_by_bucket.values, color=color,
+                     linewidth=1, linestyle='--', label=f'{system} p999')
+
+        if not any_data:
+            print(f'no data found for instance {instance}/{protocol} time series')
+            plt.close(fig)
+        else:
+            ax.set_xlabel('Time since iteration start (s)')
+            ax.set_ylabel(f'read latency per {TIME_BUCKET_SECONDS}s bucket (µs)')
+            ax.set_title(f'Latency over time (p99 solid, p999 dashed) — instance {instance} — co-tenancy comparison ({protocol})')
+            ax.legend(fontsize='small')
+            plt.tight_layout()
+            outname = f'latency-over-time-{instance}-{protocol}.pdf'
+            plt.savefig(outname)
+            plt.close(fig)
+            print(f'wrote {outname}')
+
+    # --- Achieved throughput over time, one plot per instance, all 4 systems
+    # overlaid, with the requested-QPS schedule drawn as a reference curve on a
+    # secondary axis (identical across systems by construction -- drawn once,
+    # not per system). This is the plot that most directly speaks to the
+    # redistribution hypothesis: if upcall can shift capacity between the two
+    # instances faster/more dynamically than a static or cgroup split, its
+    # achieved-QPS curve should track the requested-QPS schedule more tightly
+    # (less lag, less clipping at the peaks/troughs) than the baselines' do. ---
+    for instance in INSTANCES:
+        fig, ax = plt.subplots()
+        any_data = False
+
+        for system in SYSTEMS:
+            qps_by_bucket = bucket_real_qps(system, protocol, instance)
+            if qps_by_bucket is None:
+                continue
+            any_data = True
+            color = COLORS[system]
+            ax.plot(qps_by_bucket.index, qps_by_bucket.values, color=color,
+                     linewidth=1.5, label=system)
+
+        if not any_data:
+            print(f'no data found for instance {instance}/{protocol} throughput time series')
+            plt.close(fig)
+        else:
+            sched_t, sched_v = requested_qps_schedule(instance)
+            ax2 = ax.twinx()
+            ax2.plot(sched_t, sched_v, color='0.4', linestyle='--', linewidth=1,
+                      label='requested QPS (schedule)')
+            ax2.set_ylabel('requested QPS')
+
+            ax.set_xlabel('Time since iteration start (s)')
+            ax.set_ylabel(f'achieved QPS per {TIME_BUCKET_SECONDS}s bucket')
+            ax.set_title(f'Throughput over time — instance {instance} — co-tenancy comparison ({protocol})')
+            lines1, labels1 = ax.get_legend_handles_labels()
+            lines2, labels2 = ax2.get_legend_handles_labels()
+            ax.legend(lines1 + lines2, labels1 + labels2, fontsize='small')
+            plt.tight_layout()
+            outname = f'throughput-over-time-{instance}-{protocol}.pdf'
+            plt.savefig(outname)
+            plt.close(fig)
+            print(f'wrote {outname}')
+
+    # --- Redistribution figure, one per system: demand, achieved throughput,
+    # p99 latency (with an SLO line), and actual CPU allocation, stacked on a
+    # shared time axis, instances A/B overlaid on each panel. This is the plot
+    # built specifically to speak to the redistribution hypothesis -- the panels
+    # above compare systems one signal at a time; this compares signals within
+    # one system so a reader can see whether a demand change is actually
+    # followed (not just "does latency look different between systems") by a
+    # throughput response, a CPU reallocation, and only a latency cost where the
+    # other two lag. Kept alongside the plots above rather than replacing them --
+    # those are still the easier way to compare all 4 systems on one signal. ---
+    for system in SYSTEMS:
+        qps_a = bucket_real_qps(system, protocol, 'a')
+        qps_b = bucket_real_qps(system, protocol, 'b')
+        if qps_a is None and qps_b is None:
+            print(f'no data found for system {system}/{protocol} redistribution figure')
+            continue
+
+        lat_a_df = load_all_iters(system, protocol, 'a')
+        lat_b_df = load_all_iters(system, protocol, 'b')
+        p99_a = bucket_latency(lat_a_df, agg='p99') if lat_a_df is not None else None
+        p99_b = bucket_latency(lat_b_df, agg='p99') if lat_b_df is not None else None
+        p999_a = bucket_latency(lat_a_df, agg='p999') if lat_a_df is not None else None
+        p999_b = bucket_latency(lat_b_df, agg='p999') if lat_b_df is not None else None
+
+        cpu_a = bucket_cpu_cores(system, protocol, 'a')
+        cpu_b = bucket_cpu_cores(system, protocol, 'b')
+
+        demand_a_t, demand_a_v = requested_qps_schedule('a')
+        demand_b_t, demand_b_v = requested_qps_schedule('b')
+
+        fig, (ax_demand, ax_qps, ax_lat, ax_cpu) = plt.subplots(
+            4, 1, sharex=True, figsize=(8, 11))
+
+        ax_demand.plot(demand_a_t, demand_a_v, color=INSTANCE_COLORS['a'], label='instance a')
+        ax_demand.plot(demand_b_t, demand_b_v, color=INSTANCE_COLORS['b'], label='instance b')
+        ax_demand.set_ylabel('requested QPS')
+        ax_demand.legend(fontsize='small')
+
+        if qps_a is not None:
+            ax_qps.plot(qps_a.index, qps_a.values, color=INSTANCE_COLORS['a'], label='instance a')
+        if qps_b is not None:
+            ax_qps.plot(qps_b.index, qps_b.values, color=INSTANCE_COLORS['b'], label='instance b')
+        ax_qps.set_ylabel(f'achieved QPS\nper {TIME_BUCKET_SECONDS}s bucket')
+
+        if p99_a is not None:
+            ax_lat.plot(p99_a.index, p99_a.values, color=INSTANCE_COLORS['a'], label='instance a')
+        if p99_b is not None:
+            ax_lat.plot(p99_b.index, p99_b.values, color=INSTANCE_COLORS['b'], label='instance b')
+        if p999_a is not None:
+            ax_lat.plot(p999_a.index, p999_a.values, color=INSTANCE_COLORS['a'],
+                        linestyle='--', linewidth=1, label='instance a p999')
+        if p999_b is not None:
+            ax_lat.plot(p999_b.index, p999_b.values, color=INSTANCE_COLORS['b'],
+                        linestyle='--', linewidth=1, label='instance b p999')
+        ax_lat.axhline(SLO_US, color='0.3', linestyle=':', linewidth=1,
+                        label=f'SLO = {SLO_US}µs')
+        ax_lat.set_ylabel('latency (µs, p99 solid / p999 dashed)')
+
+        if cpu_a is not None:
+            ax_cpu.plot(cpu_a.index, cpu_a.values, color=INSTANCE_COLORS['a'], label='instance a')
+        else:
+            print(f'no cpu-{system}-*-{protocol}.stats found, CPU panel will be empty')
+        if cpu_b is not None:
+            ax_cpu.plot(cpu_b.index, cpu_b.values, color=INSTANCE_COLORS['b'], label='instance b')
+
+        # +softirq overlay (upcall only, dashed): memcached's own CPU time
+        # (solid lines above) never includes softirq (NIC RX/TX processing) --
+        # this adds it back in, per instance, attributed by whichever manager
+        # owned each core at each core-sample.sh snapshot. Compares against
+        # core-ownership-upcall.pdf's cores-owned count: if "process + softirq"
+        # tracks ownership much better than "process" alone did, the gap
+        # between owned and used cores is softirq load, not wasted allocation.
+        softirq_a, softirq_b = bucket_softirq_cores(system, protocol)
+        if cpu_a is not None and softirq_a is not None:
+            total_a = cpu_a.add(softirq_a, fill_value=0)
+            ax_cpu.plot(total_a.index, total_a.values, color=INSTANCE_COLORS['a'],
+                        linestyle='--', linewidth=1, label='instance a (+softirq)')
+        if cpu_b is not None and softirq_b is not None:
+            total_b = cpu_b.add(softirq_b, fill_value=0)
+            ax_cpu.plot(total_b.index, total_b.values, color=INSTANCE_COLORS['b'],
+                        linestyle='--', linewidth=1, label='instance b (+softirq)')
+
+        ax_cpu.set_ylabel('CPU cores used')
+        ax_cpu.set_xlabel('Time since iteration start (s)')
+        ax_cpu.legend(fontsize='small')
+
+        fig.suptitle(f'{system} — demand, throughput, latency, CPU allocation over time ({protocol})')
+        plt.tight_layout()
+        outname = f'redistribution-{system}-{protocol}.pdf'
+        plt.savefig(outname)
+        plt.close(fig)
+        print(f'wrote {outname}')
+
+    # --- Instance A vs instance B, one plot per system -- verifies the
+    # phase-offset relationship actually materialized (A's and B's curves
+    # should move together for half of each ramp and apart for the other half,
+    # per the quarter-period offset in memcached-cotenant.sh) independent of
+    # the baseline/upcall comparison above. ---
+    for system in SYSTEMS:
+        fig, ax = plt.subplots()
+        any_data = False
+
+        for instance in INSTANCES:
+            df = load_all_iters(system, protocol, instance)
+            if df is None:
+                continue
+            any_data = True
+            mean_by_bucket = bucket_latency(df, agg='mean')
+            ax.plot(mean_by_bucket.index, mean_by_bucket.values,
+                     color=INSTANCE_COLORS[instance], linewidth=1.5,
+                     label=f'instance {instance}')
+
+        if not any_data:
+            print(f'no data found for system {system}/{protocol} instance comparison')
+            plt.close(fig)
+        else:
+            ax.set_xlabel('Time since iteration start (s)')
+            ax.set_ylabel(f'mean read latency per {TIME_BUCKET_SECONDS}s bucket (µs)')
+            ax.set_title(f'Instance A vs B over time — {system} (phase-offset check, {protocol})')
+            ax.legend(fontsize='small')
+            plt.tight_layout()
+            outname = f'instance-comparison-{system}-{protocol}.pdf'
+            plt.savefig(outname)
+            plt.close(fig)
+            print(f'wrote {outname}')
+
+    # --- Core ownership over time (upcall only): cores currently owned by each
+    # instance's upcall manager, vs free. Manager ids reset on target reboot and
+    # A always launches before B, so the lower id each iteration = instance a. ---
+    core_frames = []
+    for it in ITERS:
+        df = load_core_samples(it, protocol)
         if df is None:
             continue
-        any_data = True
-        mean_by_bucket = bucket_latency(df, agg='mean')
-        ax.plot(mean_by_bucket.index, mean_by_bucket.values,
-                 color=INSTANCE_COLORS[instance], linewidth=1.5,
-                 label=f'instance {instance}')
+        mgr_a, mgr_b = _mgr_ab(df)
+        if mgr_a is None:
+            continue
+        counts = df.groupby('t')['owner'].agg(
+            a=lambda s, m=mgr_a: (s == m).sum(),
+            b=lambda s, m=mgr_b: (s == m).sum() if m is not None else 0,
+            free=lambda s: s.isna().sum(),
+        )
+        core_frames.append(counts)
 
-    if not any_data:
-        print(f'no data found for system {system} instance comparison')
+    if core_frames:
+        combined = pd.concat(core_frames).groupby(level=0).mean()
+        fig, ax = plt.subplots()
+        ax.plot(combined.index, combined['a'], color=INSTANCE_COLORS['a'], label='instance a')
+        ax.plot(combined.index, combined['b'], color=INSTANCE_COLORS['b'], label='instance b')
+        ax.plot(combined.index, combined['free'], color='0.5', linestyle='--', label='free')
+        ax.set_xlabel('Time since iteration start (s)')
+        ax.set_ylabel('cores owned')
+        ax.set_title(f'upcall — core ownership over time ({protocol})')
+        ax.legend(fontsize='small')
+        plt.tight_layout()
+        outname = f'core-ownership-upcall-{protocol}.pdf'
+        plt.savefig(outname)
         plt.close(fig)
-        continue
-
-    ax.set_xlabel('Time since iteration start (s)')
-    ax.set_ylabel(f'mean read latency per {TIME_BUCKET_SECONDS}s bucket (µs)')
-    ax.set_title(f'Instance A vs B over time — {system} (phase-offset check)')
-    ax.legend(fontsize='small')
-    plt.tight_layout()
-    outname = f'instance-comparison-{system}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
-
-
-# --- Core ownership over time (upcall only): cores currently owned by each
-# instance's upcall manager, vs free. Manager ids reset on target reboot and
-# A always launches before B, so the lower id each iteration = instance a. ---
-core_frames = []
-for it in ITERS:
-    df = load_core_samples(it)
-    if df is None:
-        continue
-    mgr_a, mgr_b = _mgr_ab(df)
-    if mgr_a is None:
-        continue
-    counts = df.groupby('t')['owner'].agg(
-        a=lambda s, m=mgr_a: (s == m).sum(),
-        b=lambda s, m=mgr_b: (s == m).sum() if m is not None else 0,
-        free=lambda s: s.isna().sum(),
-    )
-    core_frames.append(counts)
-
-if core_frames:
-    combined = pd.concat(core_frames).groupby(level=0).mean()
-    fig, ax = plt.subplots()
-    ax.plot(combined.index, combined['a'], color=INSTANCE_COLORS['a'], label='instance a')
-    ax.plot(combined.index, combined['b'], color=INSTANCE_COLORS['b'], label='instance b')
-    ax.plot(combined.index, combined['free'], color='0.5', linestyle='--', label='free')
-    ax.set_xlabel('Time since iteration start (s)')
-    ax.set_ylabel('cores owned')
-    ax.set_title('upcall — core ownership over time')
-    ax.legend(fontsize='small')
-    plt.tight_layout()
-    plt.savefig('core-ownership-upcall.pdf')
-    plt.close(fig)
-    print('wrote core-ownership-upcall.pdf')
-else:
-    print('no core-*.stats found, skipping core-ownership plot')
+        print(f'wrote {outname}')
+    else:
+        print(f'no core-*-{protocol}.stats found, skipping core-ownership plot')

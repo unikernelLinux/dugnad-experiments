@@ -13,12 +13,25 @@ KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
 BENCH_TIME=20
 
-# QPS-vs-latency sweep: mutilate's --scan=min:max:step runs one internal
-# benchmark pass per QPS point (each for BENCH_TIME seconds) and prints one
-# summary line per point (percentile latencies + achieved QPS), instead of
-# one fixed-rate run per invocation. min=0 is deliberately excluded --
-# mutilate treats qps<=0 as unthrottled/closed-loop (fire as fast as
-# possible), not "no load", so it wouldn't land at the low end of the curve.
+# WARMUP_TIME lets the open-loop queue settle at each level's target rate
+# before the window that actually gets scored -- plot.py drops samples
+# with t < WARMUP_TIME using the .stats file's own timestamp column, so
+# this cutoff can be revisited later without rerunning the experiment (see
+# plot.py's own WARMUP_TIME, kept in sync with this one). No connections
+# are restarted between warmup and measurement, or between levels, so
+# there's no connection-churn transient to warm through -- only the
+# depth/backlog settling to steady state at the new rate.
+WARMUP_TIME=5
+
+# QPS-vs-latency sweep: one mutilate invocation per QPS point (not
+# mutilate's own --scan=min:max:step, which is mutually exclusive with
+# --save -- confirmed earlier in exp-runners/memcached-flame's history:
+# --scan+--save produces no stats file at all, not partial data) -- each
+# run with -q (fixed target) and --save, giving real per-request latency
+# data at every level instead of just mutilate's aggregated percentile
+# summary line. min=0 is deliberately excluded -- mutilate treats qps<=0
+# as unthrottled/closed-loop (fire as fast as possible), not "no load",
+# so it wouldn't land at the low end of the curve.
 QPS_SCAN_MIN=80000
 QPS_SCAN_MAX=1600000
 QPS_SCAN_STEP=80000
@@ -210,6 +223,11 @@ run() {
 	local master_ip="${driver_ips[0]}"
 	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
 
+	# No --binary here: agents never read their own command-line binary
+	# flag when serving a benchmark round -- prep_agent() broadcasts a
+	# fresh options_t (including .binary) from the MASTER on every single
+	# mutilate invocation below, so these same persistent agents correctly
+	# follow whichever protocol each round's master invocation uses.
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
@@ -255,13 +273,38 @@ run() {
 				if [ "$mc_ret" -ne "0" ]; then
 					fin=$mc_ret
 				else
-					# Populate keyspace from the master only (SOL drops chars, hence ssh).
-					$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					# Populate keyspace from the master only (SOL drops chars, hence
+					# ssh) -- once per boot, not per protocol below: ascii/binary are
+					# just wire encodings of the same SET/GET commands, the stored
+					# data itself is identical either way.
+					$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$ssh "ulimit -n 65536; mutilate -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
-						fin=$?
+						fin=0
+						# Compare ascii vs binary wire protocol -- modern literature
+						# reports binary as significantly faster client/server-side;
+						# this is the upcall-relevant question of whether that gap
+						# changes under upcall vs baseline. Same loaded keyspace for
+						# both, results kept separate via the ${protocol} filename
+						# component below.
+						for protocol in "ascii" "binary"; do
+							local protocol_flag=""
+							[ "$protocol" == "binary" ] && protocol_flag="--binary"
+
+							# One continuous mutilate invocation per QPS level --
+							# -q fixes the target rate for the whole invocation
+							# (no restart between warmup and measurement, see
+							# WARMUP_TIME above); --save captures every raw
+							# per-request sample, filtered by level via the
+							# ${qps} filename component below.
+							for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
+								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
+								fin=$?
+								[ "$fin" -ne "0" ] && break
+							done
+							[ "$fin" -ne "0" ] && break
+						done
 					else
 						fin=$load_ret
 					fi
@@ -271,7 +314,7 @@ run() {
 					sshpass -p root scp \
 						-o StrictHostKeyChecking=no \
 						-o UserKnownHostsFile=/dev/null \
-						"root@${master_ip}:/tmp/mutilate-${system}-${iter}.*" \
+						"root@${master_ip}:/tmp/mutilate-${system}-*-${iter}-*.*" \
 						"."
 					fin=$?
 				fi

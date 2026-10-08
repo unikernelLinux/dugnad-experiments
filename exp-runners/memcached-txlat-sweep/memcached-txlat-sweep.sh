@@ -202,7 +202,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate --binary -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
@@ -259,7 +259,7 @@ run() {
 				fin=$mc_ret
 			else
 				# Populate keyspace from the master only (SOL drops chars, hence ssh).
-				$ssh "mutilate -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then
@@ -277,7 +277,7 @@ run() {
 						# monitor's content-changed check). Upcall only.
 						[ "$system" == "upcall" ] && $target_ssh "echo reset $qps > /tmp/batchctl"
 
-						$ssh "ulimit -n 65536; mutilate -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=/tmp/mutilate-${system}-${qps}.stats > /tmp/mutilate-${system}-${qps}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=/tmp/mutilate-${system}-${qps}.stats > /tmp/mutilate-${system}-${qps}.out 2>&1"
 						fin=$?
 
 						# Dump (its "on 1" line verifies it was enabled), then disable.
