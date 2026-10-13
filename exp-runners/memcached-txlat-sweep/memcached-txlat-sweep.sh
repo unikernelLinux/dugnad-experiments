@@ -26,8 +26,10 @@ TX_LAT=/sys/kernel/debug/tx_lat
 # Mutilate cluster driving load against the target: node-drivers/driver-ips
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
 # mutilate master; the rest run as persistent agents (mutilate -A), attached
-# via -a so load is generated from multiple machines at once.
-DRIVER_THREADS=20
+# via -a so load is generated from multiple machines at once. Each
+# instance's thread count (-T) is scaled to its own driver node's core
+# count via driver_threads() (common/inventory.sh) rather than a fixed
+# constant, since the driver pool is heterogeneous.
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
@@ -172,18 +174,24 @@ run() {
 	local driver_ips=($6)
 	local num_drivers=${#node_drivers[@]}
 
-	# Query actual hardware properties of the target node.
-	local node_json
-	node_json=$(openstack --os-cloud esi baremetal node show "$node_target" -f json)
+	# Query hardware properties of the target node from nodes.csv.
 	local server_threads
-	server_threads=$(echo "$node_json" | jq -r '.properties.cpus')
-	server_threads=$(( server_threads / 2 ))
+	server_threads=$(server_threads "$node_target")
 	local node_mem_mb
-	node_mem_mb=$(echo "$node_json" | jq -r '.properties.memory_mb')
+	node_mem_mb=$(node_field "$node_target" memory_mb)
 	local server_mem=$(( node_mem_mb * 80 / 100 ))
 
+	# memcached's own -c (max simultaneous connections) must cover every
+	# connection the mutilate cluster actually opens: the master's own -C
+	# override (DRIVER_CONNS) plus each agent's thread count * DRIVER_CONNS
+	# (each agent is launched below with its own -c DRIVER_CONNS) --
+	# otherwise memcached silently starts closing/rejecting connections
+	# mid-benchmark once its compiled-in default (1024) is exceeded.
+	local mc_conns
+	mc_conns=$(total_connections "$DRIVER_CONNS" "$DRIVER_CONNS" "$server_threads" "${node_drivers[@]:1}")
+
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
-	     "-> memcached -t ${server_threads} -m ${server_mem}"
+	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast"
 
 	local target_ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${target_ip}"
 
@@ -202,7 +210,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate --binary -T $DRIVER_THREADS -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate --binary -T $(driver_threads "${node_drivers[$i]}") -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
@@ -221,10 +229,15 @@ run() {
 
 	for system in "upcall" "baseline"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
+		# -b sized to mc_conns, net.core.somaxconn raised to match below
+		# -- memcached's listen() backlog has to absorb the whole cluster
+		# opening connections at once when a round starts; confirmed via
+		# /proc/net/netstat's ListenOverflows/ListenDrops on the target
+		# that the default backlog (1024) was overflowing.
 		if [ "$system" == "baseline" ]; then
-			local mc_args="-u root -t ${server_threads} -m ${server_mem}"
+			local mc_args="-u root -t ${server_threads} -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
 		else
-			local mc_args="-u root -m ${server_mem}"
+			local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
 		fi
 
 		local fin=1
@@ -234,7 +247,7 @@ run() {
 			# hardware regressed mid-experiment, not a bad initial lease --
 			# so this is fatal, not something to retry or replace.
 			if ! boot "$node_target" "$tftp" "$kernel_build_dir/vmlinuz" "$initrd" \
-				"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
+				"$EXP_NAME" "$TARGET_KARGS" "1"; then
 				echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 				echo "FATAL: $node_target failed to reboot for system=$system after booting successfully before -- likely hardware failure, aborting." >&2
 				for i in "${!node_drivers[@]}"; do cleanup "${node_drivers[$i]}"; done
@@ -249,8 +262,20 @@ run() {
 			# (not linked against libupcall).
 			local mc_env=""
 			[ "$system" == "upcall" ] && mc_env="UPCALL_BATCH_STATS=/tmp/batch-cont.csv UPCALL_BATCH_CTL=/tmp/batchctl UPCALL_BATCH_INTERVAL_MS=25 "
+
 			_pty_send "$target_console" "$target_log" \
-				"${mc_env}memcached $mc_args &" \
+				"echo $mc_conns > /proc/sys/net/core/somaxconn" \
+				"SOMAXCONN_${system}" \
+				10
+			local somaxconn_ret=$?
+
+			# ulimit -n first: without it memcached raises its own
+			# open-files rlimit to exactly -c with no margin for its
+			# listening socket/stdio/internal pipes, so it runs out of
+			# real fds and rejects connections (ERROR Too many open
+			# connections) slightly short of the nominal -c cap.
+			[ "$somaxconn_ret" -eq "0" ] && _pty_send "$target_console" "$target_log" \
+				"ulimit -n 65536; ${mc_env}memcached $mc_args &" \
 				"MC_${system}" \
 				30
 			local mc_ret=$?
@@ -259,7 +284,7 @@ run() {
 				fin=$mc_ret
 			else
 				# Populate keyspace from the master only (SOL drops chars, hence ssh).
-				$ssh "mutilate --binary -s $target_ip -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "mutilate --binary -s $target_ip -T $(driver_threads "${node_drivers[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then

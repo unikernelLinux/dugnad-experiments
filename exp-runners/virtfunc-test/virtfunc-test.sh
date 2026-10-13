@@ -16,7 +16,7 @@ build() {
 }
 
 run() {
-	boot "$2" "$3" "$1/vmlinuz-virt" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "$4" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
+	boot "$2" "$3" "$1/vmlinuz-virt" "$1/ukl-initrd.cpio.xz" "$EXP_NAME" "intel_idle.max_cstate=0 processor.max_cstate=0 clearcpuid=smap,smep mitigations=off root=/dev/ram0"
 }
 
 $(return >/dev/null 2>&1)
@@ -24,6 +24,6 @@ $(return >/dev/null 2>&1)
 if [ "$?" -ne "0" ] ; then
         # not sourced, executed directly
         build $1
-        run $1 $2 $3 $4
+        run $1 $2 $3
 fi
 

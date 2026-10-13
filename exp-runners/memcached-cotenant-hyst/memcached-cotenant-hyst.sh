@@ -120,11 +120,11 @@ MC_PORT_B=11212
 # passed in from run-one.sh (num-drivers, default 4) are halved, giving each
 # instance a 2-node cluster by default. Bump run-one.sh's num-drivers (and
 # the halving below still applies) if two nodes per instance isn't enough
-# load once this is running for real.
-# Driver machines are Dell FC430s (20 cores) -- matches memcached.sh/
-# memcached-flame.sh's sizing, oversubscribing threads past the core count
-# doesn't help.
-DRIVER_THREADS=20
+# load once this is running for real. Each instance's thread count (-T) is
+# scaled to its own driver node's core count via driver_threads()
+# (common/inventory.sh) rather than a fixed constant, since the driver pool
+# is heterogeneous (mixed FC430/FC830, varying core counts even within
+# FC430).
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
@@ -329,26 +329,29 @@ run() {
 	local target_ip=$4
 	local node_drivers=($5)
 	local driver_ips=($6)
-	local num_drivers=${#node_drivers[@]}
-	local half_drivers=$((num_drivers / 2))
 
 	# Split the already-leased-and-booted drivers into two independent
-	# sub-clusters, one per memcached instance. Node 0 of each half is that
-	# instance's mutilate master; the rest are its agents.
-	local drivers_a=("${node_drivers[@]:0:half_drivers}")
-	local ips_a=("${driver_ips[@]:0:half_drivers}")
-	local drivers_b=("${node_drivers[@]:half_drivers}")
-	local ips_b=("${driver_ips[@]:half_drivers}")
+	# sub-clusters, one per memcached instance, balanced by total thread
+	# count (not node count -- the driver pool is a heterogeneous mix of
+	# FC430/FC830 core counts, so a plain half/half count split can give
+	# one pool far more aggregate capacity than the other). Group 0 of
+	# each is that instance's mutilate master; the rest are its agents.
+	local balance
+	balance=$(balance_threads "${node_drivers[@]}")
+	local drivers_a=($(sed -n '1p' <<< "$balance"))
+	local drivers_b=($(sed -n '2p' <<< "$balance"))
+	local ips_a=() ips_b=() node
+	for node in "${drivers_a[@]}"; do ips_a+=("$(node_field "$node" ip_address)"); done
+	for node in "${drivers_b[@]}"; do ips_b+=("$(node_field "$node" ip_address)"); done
 
-	# Query actual hardware properties of the target node.
-	local node_json
-	node_json=$(openstack --os-cloud esi baremetal node show "$node_target" -f json)
+	# Query hardware properties of the target node from nodes.csv.
 	local total_logical_cpus
-	total_logical_cpus=$(echo "$node_json" | jq -r '.properties.cpus')
-	local server_threads=$(( total_logical_cpus / 2 ))
+	total_logical_cpus=$(node_field "$node_target" cpus)
+	local server_threads
+	server_threads=$(server_threads "$node_target")
 	local half_physical=$(( server_threads / 2 ))
 	local node_mem_mb
-	node_mem_mb=$(echo "$node_json" | jq -r '.properties.memory_mb')
+	node_mem_mb=$(node_field "$node_target" memory_mb)
 	local server_mem=$(( node_mem_mb * 80 / 100 ))
 	local instance_mem=$(( server_mem / 2 ))
 	local cgroup_quota_us=$(( (total_logical_cpus / 2) * 100000 ))
@@ -393,7 +396,7 @@ run() {
 	_start_agent() {
 		local sub=$1 idx=$2 ip=$3
 		local fifo="ctl-${sub}-${idx}"
-		local -n fds="ctl_fds_${sub}" pids="ctl_ssh_pids_${sub}" fifos="ctl_fifos_${sub}"
+		local -n fds="ctl_fds_${sub}" pids="ctl_ssh_pids_${sub}" fifos="ctl_fifos_${sub}" drv_nodes="drivers_${sub}"
 		if [ -n "${fds[$idx]:-}" ]; then
 			local fd=${fds[$idx]}
 			exec {fd}>&- 2>/dev/null
@@ -407,7 +410,7 @@ run() {
 		# correctly follow whichever protocol each round's master
 		# invocation uses.
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ip} \
-			"ulimit -n 65536; mutilate -T $DRIVER_THREADS -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
+			"ulimit -n 65536; mutilate -T $(driver_threads "${drv_nodes[$((idx + 1))]}") -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
 			< "$fifo" &
 		pids[$idx]=$!
 		exec {fd}> "$fifo"
@@ -538,8 +541,25 @@ run() {
 		local mc_threads=$server_threads
 		[ "$cpu_mode" == "static" ] || [ "$cpu_mode" == "cgroup" ] && mc_threads=$half_physical
 
-		local mc_args_a="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_A}"
-		local mc_args_b="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_B}"
+		# Each pool's own memcached instance -c must cover only that pool's
+		# own master -C override plus its own agents (thread count *
+		# DRIVER_CONNS each), plus a buffer sized to THIS instance's own
+		# mc_threads -- pool A's mutilate cluster never talks to pool B's
+		# instance.
+		local mc_conns_a mc_conns_b
+		mc_conns_a=$(total_connections "$DRIVER_CONNS" "$DRIVER_CONNS" "$mc_threads" "${drivers_a[@]:1}")
+		mc_conns_b=$(total_connections "$DRIVER_CONNS" "$DRIVER_CONNS" "$mc_threads" "${drivers_b[@]:1}")
+
+		# -b sized to each pool's own mc_conns -- memcached's listen()
+		# backlog has to absorb that pool's whole mutilate cluster opening
+		# connections at once when a round starts; confirmed via
+		# /proc/net/netstat's ListenOverflows/ListenDrops on the target
+		# that the default backlog (1024) was overflowing. somaxconn_min
+		# (below) is the single shared net.core.somaxconn value both
+		# instances need, raised to cover whichever pool's backlog is larger.
+		local mc_args_a="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_A} -c ${mc_conns_a} -b ${mc_conns_a} -o no_maxconns_fast"
+		local mc_args_b="-u root -t ${mc_threads} -m ${instance_mem} -p ${MC_PORT_B} -c ${mc_conns_b} -b ${mc_conns_b} -o no_maxconns_fast"
+		local somaxconn_min=$(( mc_conns_a > mc_conns_b ? mc_conns_a : mc_conns_b ))
 
 		for iter in $ITERS; do
 			local fin=1
@@ -549,7 +569,7 @@ run() {
 				# hardware regressed mid-experiment, not a bad initial lease
 				# -- so this is fatal, not something to retry or replace.
 				if ! boot "$node_target" "$tftp" "$kernel_build_dir/vmlinuz" "$initrd" \
-					"$EXP_NAME" "$target_ip" "$TARGET_KARGS" "1"; then
+					"$EXP_NAME" "$TARGET_KARGS" "1"; then
 					echo "$(date -u +%FT%TZ) node=$node_target boot_log=boot-${node_target}.log" >> failed-nodes.log
 					echo "FATAL: $node_target failed to reboot for system=$system iter=$iter after booting successfully before -- likely hardware failure, aborting." >&2
 					_cleanup_agent_control
@@ -563,16 +583,20 @@ run() {
 				local target_console="console-$node_target"
 				local target_log="boot-$node_target.log"
 
-				local launch_a="memcached $mc_args_a &"
-				local launch_b="memcached $mc_args_b &"
+				local launch_a="ulimit -n 65536; memcached $mc_args_a &"
+				local launch_b="ulimit -n 65536; memcached $mc_args_b &"
 				if [ "$cpu_mode" == "static" ]; then
 					_core_groups "$target_ssh" "$half_physical"
-					launch_a="taskset -c $COREGROUP_A memcached $mc_args_a &"
-					launch_b="taskset -c $COREGROUP_B memcached $mc_args_b &"
+					launch_a="ulimit -n 65536; taskset -c $COREGROUP_A memcached $mc_args_a &"
+					launch_b="ulimit -n 65536; taskset -c $COREGROUP_B memcached $mc_args_b &"
 				fi
 
-				_pty_send "$target_console" "$target_log" "$launch_a" "MC_A_${system}_${iter}" 30
+				_pty_send "$target_console" "$target_log" "echo $somaxconn_min > /proc/sys/net/core/somaxconn" "SOMAXCONN_${system}_${iter}" 10
 				local mc_ret=$?
+				if [ "$mc_ret" -eq "0" ]; then
+					_pty_send "$target_console" "$target_log" "$launch_a" "MC_A_${system}_${iter}" 30
+					mc_ret=$?
+				fi
 				if [ "$mc_ret" -eq "0" ]; then
 					_pty_send "$target_console" "$target_log" "$launch_b" "MC_B_${system}_${iter}" 30
 					mc_ret=$?
@@ -622,9 +646,9 @@ run() {
 					# protocol below: ascii/binary are just wire encodings
 					# of the same SET/GET commands, the stored data is
 					# identical either way.
-					$ssh_a "mutilate --binary -s ${target_ip}:${MC_PORT_A} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh_a "mutilate --binary -s ${target_ip}:${MC_PORT_A} -T $(driver_threads "${drivers_a[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret_a=$?
-					$ssh_b "mutilate --binary -s ${target_ip}:${MC_PORT_B} -T 32 -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh_b "mutilate --binary -s ${target_ip}:${MC_PORT_B} -T $(driver_threads "${drivers_b[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret_b=$?
 
 					if [ "$load_ret_a" -eq "0" ] && [ "$load_ret_b" -eq "0" ]; then

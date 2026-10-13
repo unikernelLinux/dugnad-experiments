@@ -1,21 +1,18 @@
 #!/bin/bash
 
-if [[ -z $1 || -z $2 || -z $3 || -z $4 || -z $5 || -z $6 ]]; then
+if [[ -z $1 || -z $2 || -z $3 ]]; then
 	echo "Missing required argument"
 	echo "Usage:"
-	echo "    $0 exp-name target-class driver-class /path/to/upcall/source target-ip driver-ip [num-drivers]"
+	echo "    $0 exp-name target-node /path/to/upcall/source [num-drivers]"
 	exit 1
 fi
 EXP=$1
-TARGET_CLASS=$2
-DRIVER_CLASS=$3
-SRC=$4
-TARGET_IP=$5
-DRIVER_IP=$6
-NUM_DRIVERS=${7:-1}
+NODE_TARGET=$2
+SRC=$3
+NUM_DRIVERS=${4:-1}
 
 source common/baremetal-runner.sh
-source common/esi-lease.sh
+source common/inventory.sh
 source common/perf.sh
 
 source config.sh
@@ -23,102 +20,70 @@ source exp-runners/$EXP/$EXP.sh
 
 mkdir -p "experiments/$EXP"
 BUILD_LOG="$(pwd)/experiments/$EXP/build.log"
-LEASE_LOG="$(pwd)/experiments/$EXP/lease.log"
+BOOT_LOG="$(pwd)/experiments/$EXP/boot.log"
 RUN_LOG="$(pwd)/experiments/$EXP/run.log"
 FAILURE_LOG="$(pwd)/experiments/$EXP/failed-nodes.log"
 
-# Auto-increment driver IPs from the last octet of DRIVER_IP, one per driver.
-IFS='.' read -r -a _ip_octets <<< "$DRIVER_IP"
-DRIVER_IPS=()
-for ((i = 0; i < NUM_DRIVERS; i++)); do
-	DRIVER_IPS+=("${_ip_octets[0]}.${_ip_octets[1]}.${_ip_octets[2]}.$((_ip_octets[3] + i))")
-done
-
-# Nodes to never lease (persists across runs, unlike boot_or_replace's
-# within-run exclude list) -- see bad-nodes.txt. Fed into the same
-# exclude_node_names parameter lease_node already has.
-BAD_NODES=$(grep -v '^\s*#' "$(dirname "$0")/bad-nodes.txt" 2>/dev/null | xargs)
-
-# _release_all releases whatever leases are currently held, however far the
-# script got -- installed as an EXIT trap as early as possible (before any
-# lease_node call) so a Ctrl-C during the often-long leasing/booting phase
-# doesn't leak leases with nothing to clean them up. LEASE_TARGET/
-# LEASE_DRIVERS are read as globals at the time the trap actually fires
-# (this is a function, not a string), so it stays correct as those get
-# populated, and reassigned on discard-and-replace, later in the script.
-LEASE_TARGET="" LEASE_DRIVERS=()
-_release_all() {
-	[[ -n "$LEASE_TARGET" ]] && release_node "$LEASE_TARGET"
-	for lease in "${LEASE_DRIVERS[@]}"; do [[ -n "$lease" ]] && release_node "$lease"; done
-	# yar.pid is relative to experiments/$EXP (same convention boot()/cleanup()
-	# use for all their per-node state), regardless of cwd when this trap fires.
+# Stops the shared yar console multiplexer, however far the script got --
+# installed as an EXIT trap as early as possible so a Ctrl-C during the
+# boot phase doesn't leak a stray yar process. There are no leases to
+# release anymore (nodes are permanently owned), so this is the only
+# cleanup an early exit still needs.
+_stop_yar_on_exit() {
 	pushd "experiments/$EXP" > /dev/null 2>&1 && { stop_yar; popd > /dev/null; }
 }
-trap _release_all EXIT
+trap _stop_yar_on_exit EXIT
 
-echo "Leasing target ($TARGET_CLASS) and $NUM_DRIVERS driver(s) ($DRIVER_CLASS) in parallel with build."
-echo "  build output:  experiments/$EXP/build.log"
-echo "  lease/boot output: experiments/$EXP/lease.log"
+echo "Target node: $NODE_TARGET. Checking out $NUM_DRIVERS driver(s) (any type) from $NODES_CSV."
+echo "  build output: experiments/$EXP/build.log"
 
 build "$SRC" > "$BUILD_LOG" 2>&1 &
 BUILD_PID=$!
 
-LEASE_TARGET_OUT=$(mktemp)
-LEASE_TARGET_ERR=$(mktemp)
-lease_node "$TARGET_CLASS" "$BAD_NODES" > "$LEASE_TARGET_OUT" 2> "$LEASE_TARGET_ERR" &
-LEASE_PIDS=($!)
-LEASE_OUTS=("$LEASE_TARGET_OUT")
-LEASE_ERRS=("$LEASE_TARGET_ERR")
-
-DRIVER_OUTS=() DRIVER_ERRS=()
-for ((i = 0; i < NUM_DRIVERS; i++)); do
-	out=$(mktemp); err=$(mktemp)
-	lease_node "$DRIVER_CLASS" "$BAD_NODES" > "$out" 2> "$err" &
-	LEASE_PIDS+=($!)
-	LEASE_OUTS+=("$out")
-	LEASE_ERRS+=("$err")
-	DRIVER_OUTS+=("$out")
-	DRIVER_ERRS+=("$err")
-done
-
-LEASE_FAILED=0
-for pid in "${LEASE_PIDS[@]}"; do
-	wait "$pid" || LEASE_FAILED=1
-done
-
-read -r NODE_TARGET LEASE_TARGET < "$LEASE_TARGET_OUT"
-{ echo "--- target ($TARGET_CLASS) ---"; cat "$LEASE_TARGET_ERR"; } >> "$LEASE_LOG"
-[[ $LEASE_FAILED -ne 0 ]] && cat "$LEASE_TARGET_ERR" >&2
-
-NODE_DRIVERS=() LEASE_DRIVERS=()
-for ((i = 0; i < NUM_DRIVERS; i++)); do
-	node="" lease=""
-	read -r node lease < "${DRIVER_OUTS[$i]}"
-	NODE_DRIVERS+=("$node")
-	LEASE_DRIVERS+=("$lease")
-	{ echo "--- driver $i ($DRIVER_CLASS) ---"; cat "${DRIVER_ERRS[$i]}"; } >> "$LEASE_LOG"
-	[[ -z "$node" ]] && cat "${DRIVER_ERRS[$i]}" >&2
-done
-rm -f "${LEASE_OUTS[@]}" "${LEASE_ERRS[@]}"
-
-wait "$BUILD_PID"; BUILD_RET=$?
-[[ $BUILD_RET -ne 0 ]] && echo "build failed, see experiments/$EXP/build.log" >&2
-
-if [[ $LEASE_FAILED -ne 0 || $BUILD_RET -ne 0 ]]; then
-	# _release_all (installed as an EXIT trap above) releases $LEASE_TARGET/
-	# $LEASE_DRIVERS on the way out -- nothing to boot/clean up yet at this
-	# point, so a bare exit is enough.
+if ! require_node "$NODE_TARGET"; then
+	wait "$BUILD_PID"
 	exit 1
 fi
-echo "Target: $NODE_TARGET (lease: $LEASE_TARGET)"
-for i in "${!NODE_DRIVERS[@]}"; do
-	echo "Driver $i: ${NODE_DRIVERS[$i]} (lease: ${LEASE_DRIVERS[$i]})"
+
+# Each driver slot is checked out with a growing exclude list (target +
+# every driver picked so far) so two slots can't land on the same physical
+# node -- there's no external lock to prevent that anymore.
+CHECKOUT_EXCLUDE="$NODE_TARGET"
+NODE_DRIVERS=()
+for ((i = 0; i < NUM_DRIVERS; i++)); do
+	node=$(checkout_node "" "$CHECKOUT_EXCLUDE")
+	if [[ $? -ne 0 ]]; then
+		echo "FATAL: no driver node available for driver slot $i" >&2
+		wait "$BUILD_PID"
+		exit 1
+	fi
+	NODE_DRIVERS+=("$node")
+	CHECKOUT_EXCLUDE="$CHECKOUT_EXCLUDE $node"
 done
 
-# Boot everything -- target and every driver slot -- in parallel, with
-# discard-and-replace-on-failure (boot_or_replace). init() starts the shared
-# yar console multiplexer as a persistent daemon before any of these boots
-# begin, so there's no ordering constraint between them.
+TARGET_IP=$(node_field "$NODE_TARGET" ip_address)
+DRIVER_IPS=()
+for node in "${NODE_DRIVERS[@]}"; do
+	DRIVER_IPS+=("$(node_field "$node" ip_address)")
+done
+
+wait "$BUILD_PID"; BUILD_RET=$?
+if [[ $BUILD_RET -ne 0 ]]; then
+	echo "build failed, see experiments/$EXP/build.log" >&2
+	exit 1
+fi
+
+echo "Target: $NODE_TARGET ($TARGET_IP)"
+for i in "${!NODE_DRIVERS[@]}"; do
+	echo "Driver $i: ${NODE_DRIVERS[$i]} (${DRIVER_IPS[$i]})"
+done
+
+# Boot everything -- target and every driver slot -- in parallel. The
+# target (pinned by name for reproducibility) uses boot_once, fatal with no
+# replacement on failure; drivers use boot_or_replace's discard-and-replace
+# with any free node. init() starts the shared yar console multiplexer as a
+# persistent daemon before any of these boots begin, so there's no ordering
+# constraint between them.
 driver_boot_args
 target_boot_args "$SRC"
 
@@ -128,19 +93,19 @@ init
 BOOT_PIDS=() BOOT_OUTS=()
 
 target_out=$(mktemp)
-boot_or_replace "$TARGET_CLASS" "$NODE_TARGET" "$LEASE_TARGET" "$FAILURE_LOG" \
+boot_once "$NODE_TARGET" "$FAILURE_LOG" \
 	"/srv/tftp" "$TARGET_BOOT_KERNEL" "$TARGET_BOOT_INITRD" "$TARGET_BOOT_LABEL" \
-	"$TARGET_IP" "$TARGET_BOOT_KARGS" "$TARGET_BOOT_AFFINITY" "$TARGET_BOOT_MARKER" \
-	> "$target_out" 2>> "$LEASE_LOG" &
+	"$TARGET_BOOT_KARGS" "$TARGET_BOOT_AFFINITY" "$TARGET_BOOT_MARKER" \
+	> "$target_out" 2>> "$BOOT_LOG" &
 BOOT_PIDS+=($!); BOOT_OUTS+=("$target_out")
 
 DRIVER_BOOT_OUTS=()
 for ((i = 0; i < NUM_DRIVERS; i++)); do
 	out=$(mktemp)
-	boot_or_replace "$DRIVER_CLASS" "${NODE_DRIVERS[$i]}" "${LEASE_DRIVERS[$i]}" "$FAILURE_LOG" \
+	boot_or_replace "" "${NODE_DRIVERS[$i]}" "$CHECKOUT_EXCLUDE" "$FAILURE_LOG" \
 		"/srv/tftp" "$DRIVER_BOOT_KERNEL" "$DRIVER_BOOT_INITRD" "$DRIVER_BOOT_LABEL" \
-		"${DRIVER_IPS[$i]}" "$DRIVER_BOOT_KARGS" "$DRIVER_BOOT_AFFINITY" "$DRIVER_BOOT_MARKER" \
-		> "$out" 2>> "$LEASE_LOG" &
+		"$DRIVER_BOOT_KARGS" "$DRIVER_BOOT_AFFINITY" "$DRIVER_BOOT_MARKER" \
+		> "$out" 2>> "$BOOT_LOG" &
 	BOOT_PIDS+=($!); BOOT_OUTS+=("$out")
 	DRIVER_BOOT_OUTS+=("$out")
 done
@@ -150,40 +115,33 @@ for pid in "${BOOT_PIDS[@]}"; do
 	wait "$pid" || BOOT_FAILED=1
 done
 
-# An empty $out here means boot_or_replace either cleanly reported the
-# resource class exhausted, or (e.g. a bad build producing an invalid
-# kernel/initrd path) boot()'s own argument-validation guards killed it
-# outright before it could log anything itself -- either way, the real
-# detail is in lease.log/failed-nodes.log, so don't assert a specific cause
-# here that might be wrong.
+# An empty $out here means the boot failed outright -- the real detail is
+# in boot.log/failed-nodes.log, so don't assert a specific cause here that
+# might be wrong. The target (boot_once) is never replaced on failure, so
+# NODE_TARGET itself never changes here; drivers (boot_or_replace) may have
+# swapped in a replacement, so their IPs still need re-reading below.
 if [[ -s "$target_out" ]]; then
-	read -r NODE_TARGET LEASE_TARGET < "$target_out"
+	TARGET_IP=$(node_field "$NODE_TARGET" ip_address)
 else
-	echo "FATAL: target failed to boot and no replacement is available -- see experiments/$EXP/lease.log and experiments/$EXP/failed-nodes.log" >&2
+	echo "FATAL: target ($NODE_TARGET) failed to boot -- see experiments/$EXP/boot.log and experiments/$EXP/failed-nodes.log" >&2
 fi
 for i in "${!DRIVER_BOOT_OUTS[@]}"; do
 	if [[ -s "${DRIVER_BOOT_OUTS[$i]}" ]]; then
-		read -r node lease < "${DRIVER_BOOT_OUTS[$i]}"
-		NODE_DRIVERS[$i]="$node"
-		LEASE_DRIVERS[$i]="$lease"
+		NODE_DRIVERS[$i]=$(< "${DRIVER_BOOT_OUTS[$i]}")
+		DRIVER_IPS[$i]=$(node_field "${NODE_DRIVERS[$i]}" ip_address)
 	else
-		echo "FATAL: driver slot $i failed to boot and no replacement is available -- see experiments/$EXP/lease.log and experiments/$EXP/failed-nodes.log" >&2
+		echo "FATAL: driver slot $i failed to boot and no replacement is available -- see experiments/$EXP/boot.log and experiments/$EXP/failed-nodes.log" >&2
 		NODE_DRIVERS[$i]=""
-		LEASE_DRIVERS[$i]=""
 	fi
 done
 rm -f "${BOOT_OUTS[@]}"
 
 # Still inside experiments/$EXP here: any node that DID boot successfully
-# needs cleanup() (console/yar teardown) before its lease is released, same
-# as boot_or_replace does internally for a node it discards -- _release_all
-# (the EXIT trap) releases the leases below but doesn't call cleanup()
-# itself, since it assumes run() already did as part of normal completion,
-# which isn't true on this failure path.
+# needs cleanup() (console/yar teardown) before we give up.
 if [[ $BOOT_FAILED -ne 0 ]]; then
-	[[ -n "$LEASE_TARGET" ]] && cleanup "$NODE_TARGET"
-	for i in "${!LEASE_DRIVERS[@]}"; do
-		[[ -n "${LEASE_DRIVERS[$i]}" ]] && cleanup "${NODE_DRIVERS[$i]}"
+	[[ -n "$NODE_TARGET" ]] && cleanup "$NODE_TARGET"
+	for i in "${!NODE_DRIVERS[@]}"; do
+		[[ -n "${NODE_DRIVERS[$i]}" ]] && cleanup "${NODE_DRIVERS[$i]}"
 	done
 	popd > /dev/null
 	exit 1

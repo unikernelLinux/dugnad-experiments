@@ -1,0 +1,17 @@
+node_name,node_type,mac_address,ip_address,bmc_ip,cpus,memory_mb,status,notes
+MOC-R4PAC22U23-S3,fc830,b8:59:9f:1a:ca:fe,172.16.1.40,,176,2097152,bad,IPMI call failed setting persistent PXE boot (raw 0x00 0x08 0x03 0x08 -- HTTP 500) -- BMC not accessible yet to investigate
+MOC-R4PAC22U33-S1D,fc430,a8:99:69:ae:dd:67,172.16.1.41,,40,131072,ok,
+MOC-R4PAC22U33-S3D,fc430,a8:99:69:ae:de:d5,172.16.1.42,,32,131072,ok,
+MOC-R4PAC22U33-S3A,fc430,a8:99:69:ae:d6:db,172.16.1.43,,40,131072,ok,
+MOC-R4PAC22U31-S1A,fc430,e0:d8:48:e5:ae:41,172.16.1.44,,40,131072,ok,
+MOC-R4PAC22U31-S1B,fc430,e0:d8:48:e5:af:2f,172.16.1.45,,40,131072,ok,
+MOC-R4PAC22U31-S1C,fc430,e0:d8:48:e5:ae:ac,172.16.1.46,,40,131072,bad,Hung mid-POST after a PXE-config-file boot failure and auto-reset -- console silent 40+ min -- openstack shows power on/active/no error (Ironic doesn't track console liveness) -- BMC not accessible yet to investigate
+MOC-R4PAC22U31-S3C,fc430,e0:d8:48:e5:ae:c3,172.16.1.47,,40,131072,bad,Console/SOL connection dies immediately after open (cat: Input/output error) -- failed twice on 2026-10-10 -- BMC not accessible yet to investigate
+MOC-R4PAC22U03-S3,fc830,b8:59:9f:12:b9:6c,172.16.1.48,,176,2097152,ok,
+MOC-R4PAC22U03-S1,fc830,b8:59:9f:1a:ca:1e,172.16.1.49,,176,2097152,ok,
+MOC-R4PAC22U05-S1,fc830,b8:59:9f:3b:42:12,172.16.1.50,,176,2097152,ok,
+MOC-R4PAC22U07-S3,fc830,b8:59:9f:1a:ca:ca,172.16.1.51,,176,2097152,ok,
+MOC-R4PAC22U11-S3,fc830,b8:59:9f:3b:43:f6,172.16.1.52,,176,2097152,ok,
+MOC-R4PAC22U15-S3,fc830,98:03:9b:2b:a4:5c,172.16.1.53,,176,2097152,ok,
+MOC-R4PAC22U35-S3C,fc430,10:7d:1a:c2:16:c3,172.16.1.54,,40,131072,ok,
+MOC-R4PAC22U33-S1B,fc430,a8:99:69:ae:d7:af,172.16.1.55,,32,131072,ok,

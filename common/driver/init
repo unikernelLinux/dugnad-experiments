@@ -6,16 +6,12 @@ export TERM=vt100
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin
 export ENV="HOME=$HOME LOGNAME=$LOGNAME TERM=$TERM PATH=$PATH"
 
-IP=""
 MAC=""
 
 echo "$@"
 
 for var in $@; do
 	case $var in
-	IP=*)
-		IP="${var#IP=}"
-		;;
 	MAC=*)
 		MAC="${var#MAC=}"
 		;;
@@ -53,19 +49,22 @@ sleep 2
 udevadm trigger
 udevadm settle
 
-if [ -n "${IP}" ]; then
-	if [ -n "${MAC}" ]; then
-		INF=`/usr/bin/ip -o link | awk -F ': ' -vIGNORECASE=1 '!/link\/ieee802\.11/ && /'"$MAC"'/ { print $2 }'`
-	else
-		INF="eth0"
-	fi
-	/usr/bin/ip address flush dev $INF
-	/usr/bin/ip address add $IP/24 brd + dev $INF
-	/usr/bin/ip link set $INF up
-	# Add a default route and a nameserver so mutilate's evdns can initialize.
-	/usr/bin/ip route add default via ${IP%.*}.1 dev $INF 2>/dev/null || true
-	echo "nameserver ${IP%.*}.1" > /etc/resolv.conf
+if [ -n "${MAC}" ]; then
+	INF=`/usr/bin/ip -o link | awk -F ': ' -vIGNORECASE=1 '!/link\/ieee802\.11/ && /'"$MAC"'/ { print $2 }'`
+else
+	INF="eth0"
 fi
+
+# IP configuration is now via DHCP -- nodes.csv's ip_address is a static
+# DHCP reservation keyed by MAC on the server, not something set here.
+# touch resolv.conf first so it exists even if the DHCP server hands out
+# no domain-name-servers option (mutilate's evdns needs the file to be
+# present to initialize, even for the literal-IP targets we use it for).
+# -1: one-shot (get a lease and exit, matching the old static config's
+# one-time-at-boot behavior rather than staying resident to renew it).
+mkdir -p /var/lib/dhcp
+touch /etc/resolv.conf
+/usr/sbin/dhclient -1 -v "$INF"
 
 /usr/bin/ip address
 

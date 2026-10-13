@@ -2,7 +2,7 @@
 # common/perf.sh -- shared perf-record/perf-stat/FlameGraph helpers.
 #
 # Sourced by run-one.sh alongside common/baremetal-runner.sh and
-# common/esi-lease.sh, so these functions are available to every
+# common/inventory.sh, so these functions are available to every
 # exp-runner without any per-experiment sourcing.
 
 # perf_record_start out_var target_ssh pid outfile

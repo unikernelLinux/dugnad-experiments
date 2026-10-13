@@ -64,7 +64,7 @@ run() {
 					while [ "$fin" != "0" ]
 					do
 						LOG=$EXP_NAME-$system
-						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0" "'-m ${size}'" "1" '!! Server is ready. !!'
+						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0" "'-m ${size}'" "1" '!! Server is ready. !!'
 
 						# Wait for any backgrounded processes
 						# On our first run this is a noop.
@@ -99,7 +99,7 @@ run() {
 					while [ "$fin" != "0" ]
 					do
 						LOG=$EXP_NAME-$system
-						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "$4" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0" "'-m ${size}'" "1" '!! Server is ready. !!'
+						boot "$2" "$3" "$1/vmlinuz" "$1/${system}-initrd.cpio.gz" "$EXP_NAME" "bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0" "'-m ${size}'" "1" '!! Server is ready. !!'
 
 						# Wait for any backgrounded processes
 						# On our first run this is a noop.

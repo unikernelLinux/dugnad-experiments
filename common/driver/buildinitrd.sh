@@ -26,9 +26,12 @@ printf "Creating initramfs structure ... "
 binfiles="cat ls mkdir lspci mknod mount bash top touch awk less"
 binfiles="$binfiles umount sed sleep ln rm uname grep nproc"
 binfiles="$binfiles readlink basename chmod ps pidof pgrep pkill"
-binfiles="$binfiles cut netstat ip kmod strace udevadm nohup"
+binfiles="$binfiles cut netstat ip kmod strace udevadm nohup hostname"
 
-sbinfiles="modprobe rmmod rdmsr wrmsr ethtool halt dropbear"
+# dhclient-script is a shell script, not an ELF -- ldd on it below prints
+# "not a dynamic executable" to stderr (not stdout), so it contributes no
+# bogus entry to the library list.
+sbinfiles="modprobe rmmod rdmsr wrmsr ethtool halt dropbear dhclient dhclient-script"
 
 unsorted=$(mktemp /tmp/unsorted.XXXXXXXXXX)
 
@@ -114,6 +117,18 @@ conf="bash.bashrc bash_completion.d group hosts passwd profile shells shadow sec
 for f in $conf ; do
   cp -r /etc/$f ${WDIR}/etc/$f
 done
+
+# dhclient-script's wait_for_rw() does `exec 9>&0 </etc/fstab` before writing
+# resolv.conf, to detect a read-only root needing a remount wait -- a normal
+# Debian-boot concern that doesn't apply to this tmpfs-backed initramfs (no
+# separate root to remount, always writable). Without this file, that bare
+# exec's redirection failure exits dhclient-script outright per POSIX
+# semantics (before it ever runs the actual `ip addr add`), which dhclient
+# treats as a reason to DHCPDECLINE and exit -- leaving the interface
+# unconfigured entirely. An empty file is enough: the fstab-parsing loop
+# then simply never matches "/", leaving rootmode at its correct default of
+# "rw".
+touch ${WDIR}/etc/fstab
 
 if [ ! -d lib/modules ]; then
   echo "ERROR: lib/modules not found — modules_install must be run before buildinitrd"

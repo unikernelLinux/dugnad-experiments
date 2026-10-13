@@ -84,12 +84,12 @@ boot() {
 	echo "label $5" >> $2/pxelinux.cfg/$CFG
 	echo "menu default" >> $2/pxelinux.cfg/$CFG
 	echo "kernel ukl/$5" >> $2/pxelinux.cfg/$CFG
-	echo "append initrd=ukl/$5.cpio.gz console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/pxelinux.cfg/$CFG
+	echo "append initrd=ukl/$5.cpio.gz console=tty1,115200 console=ttyS0,115200 $6 -- MAC=$MAC AFFINITY=$7" >> $2/pxelinux.cfg/$CFG
 
 	CFG=grub.cfg-01-`echo $MAC | sed 's/:/-/g'`
 	unlink $2/$CFG || true
 	echo "menuentry '${5}' {" > $2/$CFG
-	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $7 -- IP=$6 MAC=$MAC AFFINITY=$8" >> $2/$CFG
+	echo "    linux		ukl/${5} console=tty1,115200 console=ttyS0,115200 $6 -- MAC=$MAC AFFINITY=$7" >> $2/$CFG
 	echo "    initrd	ukl/$5.cpio.gz" >> $2/$CFG
 	echo "}"  >> $2/$CFG
 
@@ -136,11 +136,11 @@ boot() {
 	# isolates it from the terminal's foreground group, so a Ctrl-C at the
 	# terminal never reaches it. -f keeps it in this script's group so it
 	# actually receives Ctrl-C instead of silently swallowing it.
-	if [ -z "${9}" ] ; then
+	if [ -z "${8}" ] ; then
 		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'UPCALL BOOTED'"
 		sleep 5
 	else
-		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${9}\""
+		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${8}\""
 	fi
 }
 
