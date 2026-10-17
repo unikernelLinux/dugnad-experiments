@@ -117,15 +117,23 @@ MC_PORT_B=11212
 
 # Mutilate cluster, split into two independent sub-clusters (one per
 # instance) so each gets its own master + agents: node-drivers/driver-ips
-# passed in from run-one.sh (num-drivers, default 4) are halved, giving each
-# instance a 2-node cluster by default. Bump run-one.sh's num-drivers (and
-# the halving below still applies) if two nodes per instance isn't enough
-# load once this is running for real. Each instance's thread count (-T) is
-# scaled to its own driver node's core count via driver_threads()
-# (common/inventory.sh) rather than a fixed constant, since the driver pool
-# is heterogeneous (mixed FC430/FC830, varying core counts even within
-# FC430).
-DRIVER_CONNS=8
+# passed in from run-one.sh (num-drivers, default 4) are balanced by
+# thread count into the two pools (see balance_threads() below). Bump
+# run-one.sh's num-drivers if two nodes per instance isn't enough load
+# once this is running for real.
+#
+# TOTAL_AGENT_THREADS is sized to the QPS EACH instance actually needs
+# (TARGET_QPS=600K per pool), not to the recruited hardware's raw core
+# count: each agent thread opens DRIVER_CONNS connections, and at ~9470
+# qps/closed-loop-connection (measured on this hardware, see
+# memcached.sh), the theoretical minimum is (600K/9470/8) ~= 8 threads;
+# 10 gives a round number with ~25% headroom. Split evenly across
+# however many agents are actually in each pool via even_split()
+# (common/inventory.sh) -- using each node's full driver_threads()
+# instead massively over-provisions connections on an FC830 (176 threads
+# from a single agent alone).
+TOTAL_AGENT_THREADS=20
+DRIVER_CONNS=4
 
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/$EXP_NAME/driver"
@@ -344,6 +352,13 @@ run() {
 	for node in "${drivers_a[@]}"; do ips_a+=("$(node_field "$node" ip_address)"); done
 	for node in "${drivers_b[@]}"; do ips_b+=("$(node_field "$node" ip_address)"); done
 
+	# Each pool's own agents' -T, split evenly out of TOTAL_AGENT_THREADS
+	# (see above) rather than each node's own driver_threads() hardware
+	# count. One entry per agent (excludes each pool's own master).
+	local agent_thread_shares_a=() agent_thread_shares_b=()
+	[ "${#drivers_a[@]}" -gt 1 ] && agent_thread_shares_a=($(even_split "$TOTAL_AGENT_THREADS" $((${#drivers_a[@]} - 1))))
+	[ "${#drivers_b[@]}" -gt 1 ] && agent_thread_shares_b=($(even_split "$TOTAL_AGENT_THREADS" $((${#drivers_b[@]} - 1))))
+
 	# Query hardware properties of the target node from nodes.csv.
 	local total_logical_cpus
 	total_logical_cpus=$(node_field "$node_target" cpus)
@@ -396,7 +411,7 @@ run() {
 	_start_agent() {
 		local sub=$1 idx=$2 ip=$3
 		local fifo="ctl-${sub}-${idx}"
-		local -n fds="ctl_fds_${sub}" pids="ctl_ssh_pids_${sub}" fifos="ctl_fifos_${sub}" drv_nodes="drivers_${sub}"
+		local -n fds="ctl_fds_${sub}" pids="ctl_ssh_pids_${sub}" fifos="ctl_fifos_${sub}" shares="agent_thread_shares_${sub}"
 		if [ -n "${fds[$idx]:-}" ]; then
 			local fd=${fds[$idx]}
 			exec {fd}>&- 2>/dev/null
@@ -410,7 +425,7 @@ run() {
 		# correctly follow whichever protocol each round's master
 		# invocation uses.
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${ip} \
-			"ulimit -n 65536; mutilate -T $(driver_threads "${drv_nodes[$((idx + 1))]}") -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
+			"ulimit -n 65536; mutilate -T ${shares[$idx]} -c $DRIVER_CONNS -A > /tmp/mutilate-agent.log 2>&1" \
 			< "$fifo" &
 		pids[$idx]=$!
 		exec {fd}> "$fifo"
@@ -542,13 +557,21 @@ run() {
 		[ "$cpu_mode" == "static" ] || [ "$cpu_mode" == "cgroup" ] && mc_threads=$half_physical
 
 		# Each pool's own memcached instance -c must cover only that pool's
-		# own master -C override plus its own agents (thread count *
-		# DRIVER_CONNS each), plus a buffer sized to THIS instance's own
-		# mc_threads -- pool A's mutilate cluster never talks to pool B's
-		# instance.
-		local mc_conns_a mc_conns_b
-		mc_conns_a=$(total_connections "$DRIVER_CONNS" "$DRIVER_CONNS" "$mc_threads" "${drivers_a[@]:1}")
-		mc_conns_b=$(total_connections "$DRIVER_CONNS" "$DRIVER_CONNS" "$mc_threads" "${drivers_b[@]:1}")
+		# own master -C override plus TOTAL_AGENT_THREADS*DRIVER_CONNS,
+		# plus a buffer of 3*mc_threads for memcached's own per-thread fd
+		# usage -- pool A's mutilate cluster never talks to pool B's
+		# instance -- then *2: memcached sets its OWN process open-files
+		# rlimit to exactly -c (confirmed via /proc/<pid>/limits) and
+		# separately zeroes its listen backlog forever
+		# (do_accept_new_conns(false) -> listen(fd,0), never re-enabled
+		# under sustained load) the moment accept() hits EMFILE -- so -c
+		# needs real headroom beyond the raw count, not just enough to
+		# cover it exactly. 2x was sufficient empirically (2026-10-15);
+		# drain-looping accept() to EAGAIN (already fixed in vanilla
+		# memcached.c) alone did not fix this, since EMFILE is a
+		# different error entirely.
+		local mc_conns_a=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * DRIVER_CONNS + 3 * mc_threads) * 2 ))
+		local mc_conns_b=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * DRIVER_CONNS + 3 * mc_threads) * 2 ))
 
 		# -b sized to each pool's own mc_conns -- memcached's listen()
 		# backlog has to absorb that pool's whole mutilate cluster opening

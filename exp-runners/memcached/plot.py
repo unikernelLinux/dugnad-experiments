@@ -19,7 +19,7 @@ COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
 # at this level's target rate, not steady state, so they're dropped here
 # rather than at capture time: this cutoff can be revisited and replotted
 # without rerunning the experiment.
-WARMUP_TIME = 5
+WARMUP_TIME = 0
 
 FILENAME_RE = re.compile(r'^mutilate-([a-z]+)-([a-z]+)-(\d+)-(\d+)\.stats$')
 

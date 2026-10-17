@@ -165,6 +165,27 @@ balance_threads() {
 	echo "${group_b[*]}"
 }
 
+# even_split <total> <count>
+#
+# Prints <count> integers (one line, space-separated) that sum exactly to
+# <total>, distributed as evenly as possible -- the first (total % count)
+# shares get one extra. For sizing a fixed total thread/connection budget
+# (derived from the QPS actually needed, not from recruited hardware's
+# raw core count) evenly across however many driver machines are in play.
+even_split() {
+	local total=$1 count=$2
+	local base=$(( total / count )) extra=$(( total % count )) i
+	local -a shares=()
+	for ((i = 0; i < count; i++)); do
+		if (( i < extra )); then
+			shares+=($(( base + 1 )))
+		else
+			shares+=($base)
+		fi
+	done
+	echo "${shares[*]}"
+}
+
 # boot_or_replace <node_type> <node_name> <in_use_node_names> <failure_log> <boot args...>
 #
 # Attempts to PXE-boot <node_name> via boot() (from

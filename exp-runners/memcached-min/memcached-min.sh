@@ -29,9 +29,16 @@ ITERS="1 2 3"
 # are passed in from run-one.sh (num-drivers, default 1). Driver 0 is the
 # mutilate master (runs --loadonly and the real benchmark); the rest run as
 # persistent agents (mutilate -A), attached via -a so load is generated from
-# multiple machines at once. Each instance's thread count (-T) is scaled to
-# its own driver node's core count via driver_threads() (common/inventory.sh)
-# rather than a fixed constant, since the driver pool is heterogeneous.
+# multiple machines at once.
+#
+# TOTAL_AGENT_THREADS is sized to the QPS this experiment actually needs
+# (QPS_SCAN_MAX=200K, deliberately small -- this experiment pins the
+# target itself to 2 CPUs via nr_cpus=2), not to the recruited hardware's
+# raw core count: at ~9470 qps/closed-loop-client (measured on this
+# hardware, see memcached.sh), ~21 connections is the theoretical minimum,
+# 25 gives a round number with ~18% headroom. Split evenly across however
+# many agents are actually recruited via even_split() (common/inventory.sh).
+TOTAL_AGENT_THREADS=25
 DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
@@ -180,15 +187,26 @@ run() {
 	node_mem_mb=$(node_field "$node_target" memory_mb)
 	local server_mem=$(( node_mem_mb * 40 / 100 ))
 
+	# Each agent's own -T, split evenly out of TOTAL_AGENT_THREADS (see
+	# above) rather than each node's own driver_threads() hardware count.
+	local agent_thread_shares
+	agent_thread_shares=($(even_split "$TOTAL_AGENT_THREADS" $((num_drivers - 1))))
+
 	# memcached's own -c (max simultaneous connections) must cover every
 	# connection the mutilate cluster actually opens: the master's own -C
-	# override (DRIVER_CONNS, below) plus each agent's thread count * 1
-	# (agents here get no explicit -c of their own, so they're at
-	# mutilate's default of 1 connection per thread) -- otherwise memcached
-	# silently starts closing/rejecting connections mid-benchmark once its
-	# compiled-in default (1024) is exceeded.
-	local mc_conns
-	mc_conns=$(total_connections "$DRIVER_CONNS" 1 "$server_threads" "${node_drivers[@]:1}")
+	# override (DRIVER_CONNS, below) plus the agents' TOTAL_AGENT_THREADS
+	# (agents here get no explicit -c of their own, so total agent
+	# connections == TOTAL_AGENT_THREADS exactly), plus a buffer of
+	# 3*server_threads for memcached's own per-thread fd usage -- then
+	# *2: memcached sets its OWN process open-files rlimit to exactly -c
+	# (confirmed via /proc/<pid>/limits) and separately zeroes its listen
+	# backlog forever (do_accept_new_conns(false) -> listen(fd,0), never
+	# re-enabled under sustained load) the moment accept() hits EMFILE --
+	# so -c needs real headroom beyond the raw count, not just enough to
+	# cover it exactly. 2x was sufficient empirically (2026-10-15); drain-
+	# looping accept() to EAGAIN (already fixed in vanilla memcached.c)
+	# alone did not fix this, since EMFILE is a different error entirely.
+	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
 	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast"
@@ -209,7 +227,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate --binary -T $(driver_threads "${node_drivers[$i]}") -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate --binary -T ${agent_thread_shares[$((i - 1))]} -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
