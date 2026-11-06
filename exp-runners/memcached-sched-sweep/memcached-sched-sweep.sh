@@ -47,34 +47,52 @@ build() {
 	rm -Rf $DRIVER_BUILD
 
 	pushd $base
-	autoreconf -i
-	./configure \
-		--with-program=memcached
-	make clean
-	pushd memcached
-	make stamp-memcached-dir
-	pushd memcached
-	git checkout vanilla
-	rm -f memcached *.o config.status
-	popd
-	popd
-	make clean
-	make -j$(nproc) vmlinuz
-	make upcall-initrd.cpio.gz
-	mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
+	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
+	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
+	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
 
-	autoreconf -i
-	./configure \
-		--with-program=memcached \
-		--enable-libupcall
-	pushd memcached/memcached
-	git checkout upcalls
-	rm -f memcached *.o config.status
-	popd
-	make init-clean
-	make app-clean
-	make upcall-initrd.cpio.gz
-	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
+		echo "build cache hit: kernel + baseline initrd"
+	else
+		autoreconf -i
+		./configure \
+			--with-program=memcached
+		make clean
+		pushd memcached
+		make stamp-memcached-dir
+		pushd memcached
+		git checkout vanilla
+		rm -f memcached *.o config.status
+		popd
+		popd
+		make clean
+		make -j$(nproc) vmlinuz
+		make upcall-initrd.cpio.gz
+		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		cache_put "$kernel_key" vmlinuz
+		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
+	fi
+
+	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
+		echo "build cache hit: upcall initrd"
+	else
+		autoreconf -i
+		./configure \
+			--with-program=memcached \
+			--enable-libupcall
+		pushd memcached/memcached
+		git checkout upcalls
+		rm -f memcached *.o config.status
+		popd
+		make init-clean
+		make app-clean
+		make upcall-initrd.cpio.gz
+		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+	fi
 	popd
 
 	pushd exp-runners/$EXP_NAME
@@ -83,14 +101,30 @@ build() {
 	fi
 	pushd mutilate
 	git pull
-	scons -c
-	scons
+	local mutilate_key
+	mutilate_key=$(cache_key "$(repo_state_hash .)")
+	if cache_get "$mutilate_key" mutilate; then
+		echo "build cache hit: mutilate"
+	else
+		scons -c
+		scons
+		cache_put "$mutilate_key" mutilate
+	fi
 	popd
 	popd
 
 	mkdir -p $DRIVER_BUILD/app
 	cp exp-runners/$EXP_NAME/mutilate/mutilate $DRIVER_BUILD/app/
-	common/driver/build.sh $DRIVER_BUILD
+	local driver_recipe_hash driver_key
+	driver_recipe_hash=$(sha256sum common/driver/build.sh common/driver/init common/driver/buildinitrd.sh | sha256sum | cut -d' ' -f1)
+	driver_key=$(cache_key "$kernel_key" "$mutilate_key" "$driver_recipe_hash")
+	if cache_get "${driver_key}-vmlinuz" "$DRIVER_BUILD/driver-vmlinuz" && cache_get "${driver_key}-initrd" "$DRIVER_BUILD/driver-initrd.cpio.gz"; then
+		echo "build cache hit: driver kernel + initrd"
+	else
+		common/driver/build.sh $DRIVER_BUILD
+		[ -f "$DRIVER_BUILD/driver-vmlinuz" ] && cache_put "${driver_key}-vmlinuz" "$DRIVER_BUILD/driver-vmlinuz"
+		[ -f "$DRIVER_BUILD/driver-initrd.cpio.gz" ] && cache_put "${driver_key}-initrd" "$DRIVER_BUILD/driver-initrd.cpio.gz"
+	fi
 
 	if [ ! -f $DRIVER_BUILD/driver-vmlinuz ] || [ ! -f $DRIVER_BUILD/driver-initrd.cpio.gz ]; then
 		echo "Driver build failed: missing output files" >&2
@@ -249,7 +283,7 @@ run() {
 			else
 				sshpass -p root scp $scp_opts "$snap_script" "root@${target_ip}:/tmp/net-snap.sh"
 
-				$ssh "mutilate --binary -s $target_ip -T $(driver_threads "${node_drivers[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+				$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -T $(driver_threads "${node_drivers[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 				local load_ret=$?
 
 				if [ "$load_ret" -eq "0" ]; then

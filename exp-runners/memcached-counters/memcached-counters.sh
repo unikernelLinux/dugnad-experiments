@@ -55,28 +55,46 @@ build() {
 
 	rm -Rf $DRIVER_BUILD
 
-	# Build images
+	# Build images. Cache keys cover everything that actually determines
+	# each output (see common/buildcache.sh): linux/ is a plain nested
+	# clone, gitignored by $base's own .gitignore, so it needs its own
+	# repo_state_hash rather than relying on $base's diff/status to see
+	# into it. kernel_key doesn't depend on --enable-libupcall (that's a
+	# userspace configure flag, not a kernel .config difference), so this
+	# experiment's vmlinuz naturally shares a cache entry with every
+	# other memcached-family experiment's own kernel build.
 	pushd $base
-	rm -f vmlinuz upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-	autoreconf -i
-	./configure \
-		--with-program=memcached \
-		--enable-libupcall
-	pushd memcached
-	make stamp-memcached-dir
-	rm -f stamp-initrd data.tar.gz
-	pushd memcached
-	git checkout memcached-batch
-	autoreconf -i
-	rm -f memcached *.o
-	popd
-	popd
-	make clean
-	make -C libupcall clean
-	make -C libupcall
-	make -j$(nproc) vmlinuz
-	make upcall-initrd.cpio.gz
-	mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+	local batch_sha kernel_key upcall_key
+	batch_sha=$(git -C memcached/memcached rev-parse memcached-batch)
+	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
+	upcall_key=$(cache_key "$kernel_key" "$batch_sha" upcall)
+
+	if cache_get "$kernel_key" vmlinuz && cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
+		echo "build cache hit: kernel + upcall initrd"
+	else
+		rm -f vmlinuz upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+		autoreconf -i
+		./configure \
+			--with-program=memcached \
+			--enable-libupcall
+		pushd memcached
+		make stamp-memcached-dir
+		rm -f stamp-initrd data.tar.gz
+		pushd memcached
+		git checkout memcached-batch
+		autoreconf -i
+		rm -f memcached *.o
+		popd
+		popd
+		make clean
+		make -C libupcall clean
+		make -C libupcall
+		make -j$(nproc) vmlinuz
+		make upcall-initrd.cpio.gz
+		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+		cache_put "$kernel_key" vmlinuz
+		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+	fi
 	popd
 
 	# Build mutilate — the binary is picked up by the driver initramfs build below.
@@ -85,21 +103,43 @@ build() {
 		git clone https://github.com/unikernelLinux/mutilate.git
 	fi
 	pushd mutilate
-	# Pull + clean-rebuild every time, not just on first clone -- an
-	# existing checkout was silently going stale (e.g. missing a zeromq
-	# fix pushed upstream), and scons's configure step (zeromq detection
-	# in particular) is cached, so a stale build could linger even after
-	# a pull without -c.
+	# Pull every time, not just on first clone -- an existing checkout was
+	# silently going stale (e.g. missing a zeromq fix pushed upstream).
+	# mutilate_key's repo_state_hash includes any local uncommitted diff,
+	# so this experiment's own locally-patched clone gets its own cache
+	# entry instead of colliding with the other experiments' unpatched
+	# ones.
 	git pull
-	scons -c
-	scons
+	local mutilate_key
+	mutilate_key=$(cache_key "$(repo_state_hash .)")
+	if cache_get "$mutilate_key" mutilate; then
+		echo "build cache hit: mutilate"
+	else
+		scons -c
+		scons
+		cache_put "$mutilate_key" mutilate
+	fi
 	popd
 	popd
 
 	# Stage client binaries for the driver initramfs, then build it.
+	# common/driver/build.sh builds its own kernel from the same
+	# $base/linux + $base/savedconfig as the target kernel above (same
+	# inputs -- kernel_key applies here too) plus packages the mutilate
+	# binary into an initramfs; cached wholesale as a black box, keyed on
+	# everything that determines its two output files.
 	mkdir -p $DRIVER_BUILD/app
 	cp exp-runners/$EXP_NAME/mutilate/mutilate $DRIVER_BUILD/app/
-	common/driver/build.sh $DRIVER_BUILD
+	local driver_recipe_hash driver_key
+	driver_recipe_hash=$(sha256sum common/driver/build.sh common/driver/init common/driver/buildinitrd.sh | sha256sum | cut -d' ' -f1)
+	driver_key=$(cache_key "$kernel_key" "$mutilate_key" "$driver_recipe_hash")
+	if cache_get "${driver_key}-vmlinuz" "$DRIVER_BUILD/driver-vmlinuz" && cache_get "${driver_key}-initrd" "$DRIVER_BUILD/driver-initrd.cpio.gz"; then
+		echo "build cache hit: driver kernel + initrd"
+	else
+		common/driver/build.sh $DRIVER_BUILD
+		[ -f "$DRIVER_BUILD/driver-vmlinuz" ] && cache_put "${driver_key}-vmlinuz" "$DRIVER_BUILD/driver-vmlinuz"
+		[ -f "$DRIVER_BUILD/driver-initrd.cpio.gz" ] && cache_put "${driver_key}-initrd" "$DRIVER_BUILD/driver-initrd.cpio.gz"
+	fi
 
 	if [ ! -f $DRIVER_BUILD/driver-vmlinuz ] || [ ! -f $DRIVER_BUILD/driver-initrd.cpio.gz ]; then
 		echo "Driver build failed: missing output files" >&2
@@ -278,7 +318,7 @@ run() {
 					fin=$mc_ret
 				else
 					# Populate keyspace from the master only (SOL drops chars, hence ssh).
-					$ssh "mutilate --binary -s $target_ip -T $(driver_threads "${node_drivers[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
+					$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -T $(driver_threads "${node_drivers[0]}") -c 1 -d 64 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --loadonly"
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
