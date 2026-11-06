@@ -4,3 +4,4 @@ experiments
 exp-runners/event-stress/result_preprocessor
 exp-runners/memcached-flame/FlameGraph
 build
+build-cache
