@@ -47,3 +47,14 @@ cache_put() {
 	mkdir -p "$BUILD_CACHE_DIR"
 	cp -p "$src" "$BUILD_CACHE_DIR/$key"
 }
+
+# cache_clear
+#
+# Wipes the whole build cache. Called once at the start of run-one.sh/
+# run-all.sh so a run never serves an artifact left over from an earlier
+# invocation -- within a single run-all.sh invocation's own experiment list,
+# cache sharing across experiments still works as normal (the cache just
+# starts cold and fills in as the list's own builds run).
+cache_clear() {
+	rm -rf "$BUILD_CACHE_DIR"
+}

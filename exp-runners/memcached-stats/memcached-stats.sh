@@ -94,33 +94,32 @@ build() {
 	# build without it.
 	sed -i 's/^# CONFIG_UPCALLS_STATS is not set$/CONFIG_UPCALLS_STATS=y/' savedconfig
 
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
-	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
+	# No baseline build here -- this experiment only ever boots the upcall
+	# kernel (see run()), so there's no vanilla-memcached configure/build
+	# pass; vmlinuz and the upcall initrd are cached independently below so
+	# an upcall-only source change doesn't force a kernel rebuild.
+	local upcalls_sha kernel_key upcall_key
 	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
-	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
 	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
 
-	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
-		echo "build cache hit: kernel + baseline initrd"
+	if cache_get "$kernel_key" vmlinuz; then
+		echo "build cache hit: kernel"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz upcall-initrd.cpio.gz
 		autoreconf -i
 		./configure \
-			--with-program=memcached
+			--with-program=memcached \
+			--enable-libupcall
 		pushd memcached
-		make stamp-memcached-dir
 		pushd memcached
-		git checkout vanilla
+		git checkout upcalls
 		autoreconf -i
 		popd
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
-		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
 	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
@@ -208,19 +207,18 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
 		echo "Upcall kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
-	# Copy the kernel/initrds out of the shared $base tree into this
+	# Copy the kernel/initrd out of the shared $base tree into this
 	# experiment's own build/$EXP_NAME/ -- target_boot_args()/run()'s
 	# internal reboot loop read from here instead of $base directly, so a
 	# later experiment's build (which mutates $base in place) can safely
 	# run while this one is still booting/rebooting.
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
-	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
 	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
 }
 
@@ -339,7 +337,7 @@ run() {
 	local bench_extra=""
 	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
-	for system in "upcall" "baseline"; do
+	for system in "upcall"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns -- the same worst-case simultaneous-
 		# connection bound already used for -c, since that's exactly the
@@ -350,11 +348,7 @@ run() {
 		# dropping SYNs -- the affected agent's own connect() then times
 		# out, and mutilate's agent protocol has no timeout of its own, so
 		# one dropped agent hangs the master forever (2026-10-13 hang).
-		if [ "$system" == "baseline" ]; then
-			local mc_args="-u root -t ${server_threads} -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
-		else
-			local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
-		fi
+		local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
 
 		for iter in $ITERS; do
 			local fin=1

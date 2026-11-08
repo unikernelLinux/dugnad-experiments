@@ -21,6 +21,7 @@ fi
 source common/baremetal-runner.sh
 source common/inventory.sh
 source common/buildcache.sh
+cache_clear
 source common/perf.sh
 source config.sh
 
