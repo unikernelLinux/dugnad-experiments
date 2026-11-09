@@ -3,10 +3,14 @@
 import glob
 import os
 import re
+import sys
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
+from plotstyle import style  # noqa: E402
 
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift isn't visually
@@ -111,10 +115,10 @@ for protocol in PROTOCOLS:
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 
     ax = axes[0]
-    ax.plot(df['qps'] / 1e6, df['mean_us'], marker='o', label='mean')
-    ax.plot(df['qps'] / 1e6, df['p50_us'], marker='o', label='p50')
-    ax.plot(df['qps'] / 1e6, df['p99_us'], marker='o', label='p99')
-    ax.plot(df['qps'] / 1e6, df['p999_us'], marker='o', label='p999')
+    for i, (col, lbl) in enumerate([('mean_us', 'mean'), ('p50_us', 'p50'),
+                                     ('p99_us', 'p99'), ('p999_us', 'p999')]):
+        color, marker = style(i)
+        ax.plot(df['qps'] / 1e6, df[col], marker=marker, color=color, label=lbl)
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS, target (in Millions)')
     ax.set_ylabel('upcall_submit() time (µs, log)')
@@ -256,10 +260,11 @@ for protocol in PROTOCOLS:
         fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 
         ax = axes[0]
-        ax.plot(sleep_df['qps'] / 1e6, sleep_df['mean_us'], marker='o', label='mean')
-        ax.plot(sleep_df['qps'] / 1e6, sleep_df['p50_us'], marker='o', label='p50')
-        ax.plot(sleep_df['qps'] / 1e6, sleep_df['p99_us'], marker='o', label='p99')
-        ax.plot(sleep_df['qps'] / 1e6, sleep_df['p999_us'], marker='o', label='p999')
+        for i, (col, lbl) in enumerate([('mean_us', 'mean'), ('p50_us', 'p50'),
+                                         ('p99_us', 'p99'), ('p999_us', 'p999')]):
+            color, marker = style(i)
+            ax.plot(sleep_df['qps'] / 1e6, sleep_df[col], marker=marker,
+                    color=color, label=lbl)
         ax.set_yscale('log')
         ax.set_xlabel('Requested QPS, target (in Millions)')
         ax.set_ylabel('worker parked time (µs, log)')
@@ -323,10 +328,10 @@ for protocol in PROTOCOLS:
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 
     ax = axes[0]
-    ax.plot(df['qps'] / 1e6, df['mean_us'], marker='o', label='mean')
-    ax.plot(df['qps'] / 1e6, df['p50_us'], marker='o', label='p50')
-    ax.plot(df['qps'] / 1e6, df['p99_us'], marker='o', label='p99')
-    ax.plot(df['qps'] / 1e6, df['p999_us'], marker='o', label='p999')
+    for i, (col, lbl) in enumerate([('mean_us', 'mean'), ('p50_us', 'p50'),
+                                     ('p99_us', 'p99'), ('p999_us', 'p999')]):
+        color, marker = style(i)
+        ax.plot(df['qps'] / 1e6, df[col], marker=marker, color=color, label=lbl)
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS, target (in Millions)')
     ax.set_ylabel('completion dwell time (µs, log)')
@@ -355,8 +360,9 @@ for protocol in PROTOCOLS:
     # summed across every manager and cpu, same x-axis as above -- how
     # often the scheduler reaches for cross-cpu work vs scales up vs parks.
     fig, ax = plt.subplots()
-    for name in COUNTER_NAMES:
-        ax.plot(df['qps'] / 1e6, df[name], marker='o', label=name)
+    for i, name in enumerate(COUNTER_NAMES):
+        color, marker = style(i)
+        ax.plot(df['qps'] / 1e6, df[name], marker=marker, color=color, label=name)
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS, target (in Millions)')
     ax.set_ylabel('count (log)')

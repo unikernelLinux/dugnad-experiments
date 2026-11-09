@@ -12,10 +12,14 @@
 import glob
 import os
 import re
+import sys
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
+from plotstyle import style  # noqa: E402
 
 ITERS = [1, 2, 3]
 QPS_SCAN_MIN, QPS_SCAN_MAX, QPS_SCAN_STEP = 80000, 1600000, 80000
@@ -120,9 +124,9 @@ df = pd.DataFrame(rows)
 fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 
 ax = axes[0]
-ax.plot(df['qps'] / 1e6, df['mean_batch'], marker='o', label='mean')
-ax.plot(df['qps'] / 1e6, df['p50_batch'], marker='o', label='p50')
-ax.plot(df['qps'] / 1e6, df['p99_batch'], marker='o', label='p99')
+for i, (col, lbl) in enumerate([('mean_batch', 'mean'), ('p50_batch', 'p50'), ('p99_batch', 'p99')]):
+    color, marker = style(i)
+    ax.plot(df['qps'] / 1e6, df[col], marker=marker, color=color, label=lbl)
 ax.set_xlabel('Requested QPS (M)')
 ax.set_ylabel('Completion batch size')
 ax.set_title('Upcall completion-batch size vs QPS')
@@ -196,8 +200,9 @@ else:
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 
     ax = axes[0]
-    for k in MGR_COUNTERS:
-        ax.plot(grouped['qps'] / 1e6, grouped[k], marker='o', label=k)
+    for i, k in enumerate(MGR_COUNTERS):
+        color, marker = style(i)
+        ax.plot(grouped['qps'] / 1e6, grouped[k], marker=marker, color=color, label=k)
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS (M)')
     ax.set_ylabel('events this level, summed across iters (log)')

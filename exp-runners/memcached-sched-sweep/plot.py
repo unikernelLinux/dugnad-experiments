@@ -17,6 +17,8 @@ import matplotlib.pyplot as plt
 
 SYSTEMS = ['baseline', 'upcall']
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+# Distinct marker shapes too, not just color -- readable in black and white.
+MARKERS = {'baseline': 'o', 'upcall': 's'}
 QPS_LEVELS = [900000, 1000000, 1100000, 1200000, 1300000, 1400000, 1500000]
 BENCH_TIME_S = 20
 
@@ -109,7 +111,7 @@ for ax, metric in zip(axes, panels):
         sub = df[df['system'] == system].sort_values('qps')
         if sub.empty or sub[metric].isna().all():
             continue
-        ax.plot(sub['qps'] / 1e6, sub[metric], marker='o', color=COLORS[system], label=system)
+        ax.plot(sub['qps'] / 1e6, sub[metric], marker=MARKERS[system], color=COLORS[system], label=system)
     ax.set_xlabel('Requested QPS (M)')
     ax.set_ylabel(labels.get(metric, f'{metric}/s'))
     ax.set_title(labels.get(metric, metric))

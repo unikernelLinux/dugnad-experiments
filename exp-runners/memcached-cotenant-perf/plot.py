@@ -16,8 +16,11 @@ SYSTEMS = ['baseline', 'upcall']
 # together with it.
 PROTOCOLS = ['ascii', 'binary']
 INSTANCES = ['a', 'b']
+# tab:cyan (originally baseline-b) was too close to tab:blue to tell apart
+# -- tab:purple is clearly distinct from all three other entries, in color
+# and in grayscale.
 COLORS = {
-    ('baseline', 'a'): 'tab:blue', ('baseline', 'b'): 'tab:cyan',
+    ('baseline', 'a'): 'tab:blue', ('baseline', 'b'): 'tab:purple',
     ('upcall', 'a'): 'tab:orange', ('upcall', 'b'): 'tab:red',
 }
 

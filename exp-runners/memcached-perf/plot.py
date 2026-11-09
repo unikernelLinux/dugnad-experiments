@@ -14,6 +14,8 @@ SYSTEMS = ['baseline', 'upcall']
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+# Distinct marker shapes too, not just color -- readable in black and white.
+MARKERS = {'baseline': 'o', 'upcall': 's'}
 
 # Mirrors memcached-perf.sh's own LOAD_LEVEL_PCTS.
 LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]
@@ -73,7 +75,7 @@ for protocol in PROTOCOLS:
             xs = [pct for pct in LOAD_LEVEL_PCTS if (system, pct) in counters]
             ys = [counters[(system, pct)].get(event, float('nan')) for pct in xs]
             if xs:
-                ax.plot(xs, ys, marker='o', color=COLORS[system], label=system)
+                ax.plot(xs, ys, marker=MARKERS[system], color=COLORS[system], label=system)
         ax.set_yscale('log')
         ax.set_title(event, fontsize=9)
         ax.set_xlabel('% of TARGET_QPS')

@@ -14,10 +14,14 @@
 import glob
 import os
 import re
+import sys
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
+from plotstyle import style  # noqa: E402
 
 # ascii vs binary wire protocol -- kept as fully separate analyses/plots
 # (separate output files per protocol), not overlaid, so a protocol-driven
@@ -148,8 +152,10 @@ for protocol in PROTOCOLS:
     axes[1].set_title('aggregate throughput (A+B)')
     axes[1].set_xlabel('steal hold-down window (µs)'); axes[1].set_ylabel('QPS (M)')
 
-    axes[2].plot(x, df['p99_a'], marker='o', label='A p99')
-    axes[2].plot(x, df['p99_b'], marker='o', label='B p99')
+    color, marker = style(0)
+    axes[2].plot(x, df['p99_a'], marker=marker, color=color, label='A p99')
+    color, marker = style(1)
+    axes[2].plot(x, df['p99_b'], marker=marker, color=color, label='B p99')
     axes[2].set_title('per-instance p99 latency')
     axes[2].set_xlabel('steal hold-down window (µs)'); axes[2].set_ylabel('p99 (µs)')
     axes[2].legend()

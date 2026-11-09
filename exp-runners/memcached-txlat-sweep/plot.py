@@ -19,6 +19,8 @@ import matplotlib.pyplot as plt
 
 SYSTEMS = ['baseline', 'upcall']
 COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+# Distinct marker shapes too, not just color -- readable in black and white.
+MARKERS = {'baseline': 'o', 'upcall': 's'}
 QPS_LEVELS = [900000, 1000000, 1100000, 1200000, 1300000, 1400000]
 
 READ_ROW_RE = re.compile(
@@ -124,7 +126,7 @@ def panel(ax, col, title, ylabel, logy=False):
     for system in SYSTEMS:
         sub = df[df['system'] == system].sort_values('qps')
         if col in sub and sub[col].notna().any():
-            ax.plot(sub['qps'] / 1e6, sub[col], marker='o', color=COLORS[system], label=system)
+            ax.plot(sub['qps'] / 1e6, sub[col], marker=MARKERS[system], color=COLORS[system], label=system)
     if logy:
         ax.set_yscale('log')
     ax.set_title(title)
