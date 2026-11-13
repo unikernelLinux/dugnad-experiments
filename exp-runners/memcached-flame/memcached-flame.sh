@@ -13,7 +13,7 @@ KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
 BENCH_TIME=180
 WARMUP_TIME=5
-TARGET_QPS=2000000
+TARGET_QPS=1600000
 
 # Percent-of-TARGET_QPS levels to profile, not just saturation -- extra
 # density near 100% to diagnose the latency hump just prior to saturation.
@@ -24,17 +24,15 @@ LOAD_LEVEL_PCTS=(25 50 75 90 95 100)
 # mutilate master; the rest run as persistent agents (mutilate -A), attached
 # via -a so load is generated from multiple machines at once.
 #
-# TOTAL_AGENT_THREADS is sized to the QPS this experiment actually needs
-# (TARGET_QPS=2.0M), not to the recruited hardware's raw core count: each
-# agent thread opens DRIVER_CONNS connections, and at ~9470 qps/closed-
-# loop-connection (measured on this hardware, see memcached.sh), the
-# theoretical minimum is (2.0M/9470/8) ~= 26 threads; 30 gives a round
-# number with ~18% headroom. Split evenly across however many agents are
-# actually recruited via even_split() (common/inventory.sh) -- using each
-# node's full driver_threads() instead massively over-provisions
-# connections on an FC830 (176 threads from a single agent alone).
-TOTAL_AGENT_THREADS=60
-DRIVER_CONNS=4
+# TOTAL_AGENT_THREADS, DRIVER_CONNS, and the mutilate depth (-D/-d below)
+# are kept IDENTICAL to the latency experiment (memcached.sh) so this flame
+# capture measures the same offered-load pattern the latency plot is drawn
+# from -- a mismatched load generator makes the two uncomparable. At the
+# 1.6M peak ~169 connections is the closed-loop minimum (see memcached.sh);
+# 200 threads at mutilate's default 1 connection per thread gives round
+# headroom. Split evenly across recruited agents via even_split().
+TOTAL_AGENT_THREADS=200
+DRIVER_CONNS=8
 
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/$EXP_NAME/driver"
@@ -253,8 +251,8 @@ run() {
 
 	# memcached's own -c (max simultaneous connections) must cover every
 	# connection the mutilate cluster actually opens: the master's own -C
-	# override (DRIVER_CONNS) plus TOTAL_AGENT_THREADS*DRIVER_CONNS (each
-	# agent is launched below with its own -c DRIVER_CONNS), plus a buffer
+	# override (DRIVER_CONNS) plus TOTAL_AGENT_THREADS (agents get no -c of
+	# their own, so mutilate's default of 1 connection per thread), plus a buffer
 	# of 3*server_threads for memcached's own per-thread fd usage -- then
 	# *2: memcached sets its OWN process open-files rlimit to exactly -c
 	# (confirmed via /proc/<pid>/limits) and separately zeroes its listen
@@ -264,7 +262,7 @@ run() {
 	# cover it exactly. 2x was sufficient empirically (2026-10-15); drain-
 	# looping accept() to EAGAIN (already fixed in vanilla memcached.c)
 	# alone did not fix this, since EMFILE is a different error entirely.
-	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * DRIVER_CONNS + 3 * server_threads) * 2 ))
+	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
 	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast"
@@ -291,7 +289,7 @@ run() {
 	local agent_flags=""
 	for ((i = 1; i < num_drivers; i++)); do
 		sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${driver_ips[$i]} \
-			"ulimit -n 65536; nohup mutilate -T ${agent_thread_shares[$((i - 1))]} -c $DRIVER_CONNS -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
+			"ulimit -n 65536; nohup mutilate -T ${agent_thread_shares[$((i - 1))]} -A < /dev/null > /tmp/mutilate-agent.log 2>&1 &"
 		agent_flags+=" -a ${driver_ips[$i]}"
 	done
 	# --noload is required once agents are attached, else every agent
@@ -395,7 +393,7 @@ run() {
 							# the earlier workaround, doesn't support --save, so
 							# mutilate-${system}.stats was never written and
 							# cdf-comparison.pdf in plot() always found "no data").
-							$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$((WARMUP_TIME + BENCH_TIME)) -q $qps --save=/tmp/mutilate-${system}-${protocol}-p${pct}.stats > /tmp/mutilate-${system}-${protocol}-p${pct}.out 2>&1" &
+							$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$((WARMUP_TIME + BENCH_TIME)) -q $qps --save=/tmp/mutilate-${system}-${protocol}-p${pct}.stats > /tmp/mutilate-${system}-${protocol}-p${pct}.out 2>&1" &
 							local bench_pid=$!
 
 							sleep $WARMUP_TIME
