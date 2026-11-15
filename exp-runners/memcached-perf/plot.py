@@ -8,17 +8,17 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
-SYSTEMS = ['baseline', 'upcall']
+SYSTEMS = ['baseline', 'upcall', 'upcall-huge']
 # ascii vs binary wire protocol -- kept as fully separate tables/plots
 # (separate output files), not overlaid, so a protocol-driven shift in the
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:green'}
 # Distinct marker shapes too, not just color -- readable in black and white.
-MARKERS = {'baseline': 'o', 'upcall': 's'}
+MARKERS = {'baseline': 'o', 'upcall': 's', 'upcall-huge': '^'}
 
 # Mirrors memcached-perf.sh's own LOAD_LEVEL_PCTS.
-LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]
+LOAD_LEVEL_PCTS = [15, 30, 50, 65, 75, 90, 95, 100]
 
 # Same order as memcached-perf.sh's PERF_EVENTS -- keep in sync.
 EVENTS = [

@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall']
+SYSTEMS = ['baseline', 'upcall', 'upcall-huge']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:green'}
 
 # Mirrors memcached.sh's own WARMUP_TIME -- samples before this cutoff (by
 # the .stats file's own timestamp column) are the open-loop queue settling

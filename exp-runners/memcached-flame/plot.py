@@ -5,13 +5,13 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall']
+SYSTEMS = ['baseline', 'upcall', 'upcall-huge']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
 CDF_POINTS = 2000
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:green'}
 
 # Mirrors memcached-flame.sh's own LOAD_LEVEL_PCTS/WARMUP_TIME.
 LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]

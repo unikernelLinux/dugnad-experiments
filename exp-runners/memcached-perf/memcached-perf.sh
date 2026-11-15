@@ -68,7 +68,7 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
 # upcall issue -- none of the stuck CPUs were executing upcall code.
-TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable"
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable transparent_hugepage=never hugepagesz=2M hugepages=2048"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20"
 
 build() {
@@ -84,7 +84,7 @@ build() {
 	pushd $base
 	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	upcalls_sha=$(git -C memcached/memcached rev-parse upcall-from-scratch)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
 	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
@@ -119,7 +119,7 @@ build() {
 			--with-program=memcached \
 			--enable-libupcall
 		pushd memcached/memcached
-		git checkout upcalls
+		git checkout upcall-from-scratch
 		rm -f memcached *.o config.status
 		popd
 		make init-clean
@@ -254,7 +254,9 @@ run() {
 	server_threads=$(server_threads "$node_target")
 	local node_mem_mb
 	node_mem_mb=$(node_field "$node_target" memory_mb)
-	local server_mem=$(( node_mem_mb * 80 / 100 ))
+	# 4096 MB: >= 7x the ~600 MB dataset, and exactly 4 x 1G or 2048 x 2M
+	# huge pages. Small enough that the hugetlb pool leaves the 4K arms room.
+	local server_mem=4096
 
 	# Each agent's own -T, split evenly out of TOTAL_AGENT_THREADS (see
 	# above) rather than each node's own driver_threads() hardware count.
@@ -318,8 +320,9 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	for system in "upcall" "baseline"; do
-		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
+	for system in "upcall" "upcall-huge" "baseline"; do
+		# upcall-huge reuses the upcall initrd; only the -L flag differs.
+		local initrd="$kernel_build_dir/memcached-${system%-huge}-initrd.cpio.gz"
 		# -b sized to mc_conns, net.core.somaxconn raised to match below
 		# -- memcached's listen() backlog has to absorb the whole cluster
 		# opening connections at once when a round starts; confirmed via
@@ -329,6 +332,7 @@ run() {
 			local mc_args="-u root -t ${server_threads} -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
 		else
 			local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
+			[ "$system" == "upcall-huge" ] && mc_args+=" -L"
 		fi
 
 		local fin=1
