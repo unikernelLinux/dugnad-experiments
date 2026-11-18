@@ -5,17 +5,18 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall', 'upcall-huge']
+SYSTEMS = ['baseline', 'upcall', 'baseline-evict', 'upcall-evict']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
 CDF_POINTS = 2000
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:green'}
+COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange',
+          'baseline-evict': 'tab:purple', 'upcall-evict': 'tab:red'}
 
 # Mirrors memcached-flame.sh's own LOAD_LEVEL_PCTS/WARMUP_TIME.
 LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]
-WARMUP_TIME = 5
+WARMUP_TIME = 0
 
 
 def load_latencies(path):

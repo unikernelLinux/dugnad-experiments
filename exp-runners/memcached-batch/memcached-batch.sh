@@ -7,7 +7,6 @@ EXP_NAME="memcached-batch"
 #   - 10% sets: Twitter caches are read-dominated (~90% GETs)
 #   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
 KEYSPACE=500000
-ZIPFIAN_THETA=0.99
 UPDATE_FRAC=0.2
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"

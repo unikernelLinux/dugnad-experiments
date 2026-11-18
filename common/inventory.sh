@@ -186,6 +186,38 @@ even_split() {
 	echo "${shares[*]}"
 }
 
+# set_rx_ring <ssh command> <entries>
+#
+# Sets eth0's receive ring on a node and checks the result. The driver
+# restarts the interface, so the ssh session can hang: hence the timeouts.
+set_rx_ring() {
+	local node_ssh=$1 ring=$2
+	timeout 30 $node_ssh "ethtool -G eth0 rx $ring" < /dev/null
+	sleep 5
+	timeout 30 $node_ssh "ethtool -g eth0" < /dev/null \
+		| sed -n '/^Current/,$p' | grep -q "^RX:[[:space:]]*${ring}\$"
+}
+
+# weighted_split <total> <weight...>
+#
+# Prints one integer share per weight (one line, space-separated), in
+# proportion to the weights. The shares sum exactly to <total>: the
+# remainder after rounding down goes one each to the first shares.
+weighted_split() {
+	local total=$1; shift
+	local sum=0 given=0 w i
+	local -a shares=()
+	for w in "$@"; do sum=$(( sum + w )); done
+	for w in "$@"; do
+		shares+=($(( total * w / sum )))
+		given=$(( given + total * w / sum ))
+	done
+	for ((i = 0; given < total; i++, given++)); do
+		shares[$i]=$(( shares[$i] + 1 ))
+	done
+	echo "${shares[*]}"
+}
+
 # boot_or_replace <node_type> <node_name> <in_use_node_names> <failure_log> <boot args...>
 #
 # Attempts to PXE-boot <node_name> via boot() (from

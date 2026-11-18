@@ -7,12 +7,13 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall', 'upcall-huge']
+SYSTEMS = ['baseline', 'upcall', 'baseline-evict', 'upcall-evict']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
 # baseline/upcall comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:green'}
+COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange',
+          'baseline-evict': 'tab:purple', 'upcall-evict': 'tab:red'}
 
 # Mirrors memcached.sh's own WARMUP_TIME -- samples before this cutoff (by
 # the .stats file's own timestamp column) are the open-loop queue settling
@@ -21,7 +22,8 @@ COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange', 'upcall-huge': 'tab:gr
 # without rerunning the experiment.
 WARMUP_TIME = 0
 
-FILENAME_RE = re.compile(r'^mutilate-([a-z]+)-([a-z]+)-(\d+)-(\d+)\.stats$')
+# System names can contain '-' (upcall-evict); the protocol cannot.
+FILENAME_RE = re.compile(r'^mutilate-([a-z-]+)-([a-z]+)-(\d+)-(\d+)\.stats$')
 
 
 def load_latencies(path):

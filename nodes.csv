@@ -15,3 +15,6 @@ MOC-R4PAC22U11-S3,fc830,b8:59:9f:3b:43:f6,172.16.1.52,,176,2097152,ok,
 MOC-R4PAC22U15-S3,fc830,98:03:9b:2b:a4:5c,172.16.1.53,,176,2097152,bad,Used for virtualized kcut experiments
 MOC-R4PAC22U35-S3C,fc430,10:7d:1a:c2:16:c3,172.16.1.54,,40,131072,ok,
 MOC-R4PAC22U33-S1B,fc430,a8:99:69:ae:d7:af,172.16.1.55,,32,131072,ok,
+MOC-R4PAC22U33-S1A,fc430,a8:99:69:ae:d6:c1,172.16.1.56,,40,131072,ok,
+MOC-R4PAC22U33-S1C,fc430,a8:99:69:ae:d7:29,172.16.1.57,,40,131072,bad,power on/reboot accepted by openstack (power validate=True) but node never actually powers on -- console shows no boot activity -- BMC not accessible yet to investigate
+MOC-R4PAC22U31-S1D,fc430,e0:d8:48:e5:b4:e7,172.16.1.58,,40,131072,ok,

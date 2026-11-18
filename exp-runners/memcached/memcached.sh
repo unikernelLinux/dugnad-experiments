@@ -7,8 +7,7 @@ EXP_NAME="memcached"
 #   - 10% sets: Twitter caches are read-dominated (~90% GETs)
 #   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
 KEYSPACE=500000
-ZIPFIAN_THETA=0.99
-UPDATE_FRAC=0.2
+UPDATE_FRAC=0.1
 KEYSIZE="fixed:64"
 VALUESIZE="uniform:1024"
 BENCH_TIME=30
@@ -21,7 +20,9 @@ BENCH_TIME=30
 # are restarted between warmup and measurement, or between levels, so
 # there's no connection-churn transient to warm through -- only the
 # depth/backlog settling to steady state at the new rate.
-WARMUP_TIME=5
+# 0: a 5 s cutoff hid slow early baseline requests and distorted the
+# comparison, so the whole window is scored.
+WARMUP_TIME=0
 
 # QPS-vs-latency sweep: one mutilate invocation per QPS point (not
 # mutilate's own --scan=min:max:step, which is mutually exclusive with
@@ -36,6 +37,10 @@ QPS_SCAN_MIN=80000
 QPS_SCAN_MAX=1600000
 QPS_SCAN_STEP=80000
 
+# -m for the *-evict arms. Smaller than the loaded dataset, so each SET must
+# evict. The other arms use server_mem (no eviction).
+EVICT_MEM=256
+
 ITERS="1 2 3"
 #ITERS="1 2 3 4 5 6 7 8 9 10 11 12"
 
@@ -45,20 +50,13 @@ ITERS="1 2 3"
 # persistent agents (mutilate -A), attached via -a so load is generated from
 # multiple machines at once.
 #
-# TOTAL_AGENT_THREADS is sized to the QPS this experiment actually needs,
-# not to the recruited hardware's raw core count: at QPS_SCAN_MAX=1.6M,
-# a single closed-loop client's own throughput ceiling (~1/latency, using
-# this experiment's own measured unsaturated mean latency of ~105.6us at
-# q=80000, weighted by UPDATE_FRAC) is ~9470 qps, so ~169 connections is
-# the theoretical minimum to generate 1.6M qps; 200 gives a round number
-# with a bit of headroom. Split evenly across however many agents are
-# actually recruited via even_split() (common/inventory.sh) -- using each
-# node's full driver_threads() instead (its real hardware core count)
-# massively over-provisions connections on an FC830 (176 threads from a
-# single agent alone) relative to what's actually needed, which is what
-# drove baseline memcached's accept-queue overrun today.
-TOTAL_AGENT_THREADS=200
+# Agent threads, split across the recruited agents by CPU count via
+# weighted_split() (common/inventory.sh).
+TOTAL_AGENT_THREADS=250
 DRIVER_CONNS=8
+# Connections per agent thread (mutilate -c; the master sends it to the
+# agents). Total agent connections = TOTAL_AGENT_THREADS * AGENT_CONNS.
+AGENT_CONNS=4
 
 # Where common/driver/build.sh places its output (relative to repo root).
 DRIVER_BUILD="build/$EXP_NAME/driver"
@@ -69,7 +67,11 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
 # upcall issue -- none of the stuck CPUs were executing upcall code.
-TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable transparent_hugepage=never hugepagesz=2M hugepages=2048"
+# Receive ring entries per queue on the target (ethtool -G). The driver
+# default with 20 queues is 194, and the card then drops packets
+# (rx_brb_discard) from about 1.6M QPS. 4078 is the card's maximum.
+RX_RING=4078
+TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable transparent_hugepage=never"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
 build() {
@@ -85,7 +87,7 @@ build() {
 	pushd $base
 	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcall-from-scratch)
+	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
 	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
@@ -123,7 +125,7 @@ build() {
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
-		git checkout upcall-from-scratch
+		git checkout upcalls
 		autoreconf -i
 		rm -f memcached *.o
 		popd
@@ -259,14 +261,17 @@ run() {
 	server_threads=$(server_threads "$node_target")
 	local node_mem_mb
 	node_mem_mb=$(node_field "$node_target" memory_mb)
-	# 4096 MB: >= 7x the ~600 MB dataset, and exactly 4 x 1G or 2048 x 2M
-	# huge pages. Small enough that the hugetlb pool leaves the 4K arms room.
+	# 4096 MB: >= 7x the ~600 MB dataset, so the non-evict arms never evict.
 	local server_mem=4096
 
-	# Each agent's own -T, split evenly out of TOTAL_AGENT_THREADS (see
-	# above) rather than each node's own driver_threads() hardware count.
+	# Each agent's own -T: TOTAL_AGENT_THREADS (see above) split in
+	# proportion to each agent node's CPU count from nodes.csv.
 	local agent_thread_shares
-	agent_thread_shares=($(even_split "$TOTAL_AGENT_THREADS" $((num_drivers - 1))))
+	local agent_weights=() wi
+	for ((wi = 1; wi < num_drivers; wi++)); do
+		agent_weights+=("$(driver_threads "${node_drivers[$wi]}")")
+	done
+	agent_thread_shares=($(weighted_split "$TOTAL_AGENT_THREADS" "${agent_weights[@]}"))
 
 	# memcached's own -c (max simultaneous connections) must cover every
 	# connection the mutilate cluster actually opens: the master's own -C
@@ -282,10 +287,10 @@ run() {
 	# constraint is simply more headroom than the formula above provides,
 	# despite the accept-queue-drain fix in vanilla memcached not having
 	# resolved the Recv-Q=40 stall on its own.
-	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS + 3 * server_threads) * 2 ))
+	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * AGENT_CONNS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
-	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast"
+	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast,hashpower=19"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
@@ -299,6 +304,11 @@ run() {
 	# run-one.sh before run() is called.
 	local master_ip="${driver_ips[0]}"
 	local ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${master_ip}"
+	local target_ssh="sshpass -p root ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${target_ip}"
+	# Cumulative TCP, softnet and NIC counters. One snapshot before the
+	# sweep and one after each level; the difference of two snapshots is
+	# the level's own count. Failure is not fatal: the file is then empty.
+	local net_counters='cat /proc/net/netstat /proc/net/snmp; echo softnet_stat; cat /proc/net/softnet_stat; grep -H . /sys/class/net/*/statistics/*; for i in /sys/class/net/*; do ethtool -S ${i##*/} 2>/dev/null; done; ethtool -g eth0 2>/dev/null'
 
 	# No --binary here: agents never read their own command-line binary
 	# flag when serving a benchmark round -- prep_agent() broadcasts a
@@ -316,9 +326,17 @@ run() {
 	local bench_extra=""
 	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
-	for system in "upcall" "upcall-huge" "baseline"; do
-		# upcall-huge reuses the upcall initrd; only the -L flag differs.
-		local initrd="$kernel_build_dir/memcached-${system%-huge}-initrd.cpio.gz"
+	# EXPERIMENT: same -Q as memcached-perf.sh, to test if it explains the
+	# p99 difference between the two runners. Only valid with agents attached.
+	local measure_qps_flag=""
+	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
+
+	for system in "upcall" "baseline" "upcall-evict" "baseline-evict"; do
+		# The -evict arms reuse the base system's initrd; only -m differs.
+		local base="${system%%-*}"
+		local initrd="$kernel_build_dir/memcached-${base}-initrd.cpio.gz"
+		local mem="$server_mem"
+		[ "$system" != "${system%-evict}" ] && mem="$EVICT_MEM"
 		# -b sized to mc_conns -- the same worst-case simultaneous-
 		# connection bound already used for -c, since that's exactly the
 		# burst memcached's listen() backlog has to absorb when a round
@@ -328,11 +346,10 @@ run() {
 		# dropping SYNs -- the affected agent's own connect() then times
 		# out, and mutilate's agent protocol has no timeout of its own, so
 		# one dropped agent hangs the master forever (2026-10-13 hang).
-		if [ "$system" == "baseline" ]; then
-			local mc_args="-u root -t ${server_threads} -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
+		if [ "$base" == "baseline" ]; then
+			local mc_args="-u root -t ${server_threads} -m ${mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast,hashpower=19"
 		else
-			local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast"
-			[ "$system" == "upcall-huge" ] && mc_args+=" -L"
+			local mc_args="-u root -m ${mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast,hashpower=19"
 		fi
 
 		for iter in $ITERS; do
@@ -360,6 +377,11 @@ run() {
 					"SOMAXCONN_${system}_${iter}" \
 					10
 				local mc_ret=$?
+
+				if [ "$mc_ret" -eq "0" ]; then
+					set_rx_ring "$target_ssh" "$RX_RING"
+					mc_ret=$?
+				fi
 
 				if [ "$mc_ret" -eq "0" ]; then
 					# Start memcached on the target via PTY. ulimit -n first:
@@ -403,14 +425,23 @@ run() {
 							# WARMUP_TIME above); --save captures every raw
 							# per-request sample, filtered by level via the
 							# ${qps} filename component below.
+							$target_ssh "$net_counters" > "netcnt-target-${system}-${protocol}-${iter}-pre.txt" 2>/dev/null
+							$ssh "$net_counters" > "netcnt-master-${system}-${protocol}-${iter}-pre.txt" 2>/dev/null
 							for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
-								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
+								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -c $AGENT_CONNS -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
 								fin=$?
+								$target_ssh "$net_counters" > "netcnt-target-${system}-${protocol}-${iter}-${qps}.txt" 2>/dev/null
+								$ssh "$net_counters" > "netcnt-master-${system}-${protocol}-${iter}-${qps}.txt" 2>/dev/null
 
 								[ "$fin" -ne "0" ] && break
 							done
 							[ "$fin" -ne "0" ] && break
 						done
+
+						# Save memcached's own counters (evictions, get_misses) to
+						# show which arms had eviction pressure. Failure here is
+						# not fatal: the file is then empty.
+						$ssh "bash -c 'exec 3<>/dev/tcp/$target_ip/11211; printf \"stats\\r\\nquit\\r\\n\" >&3; while read -t 5 -r l <&3; do echo \"\$l\"; done' > /tmp/mutilate-${system}-mcstats-${iter}-end.txt"
 					else
 						fin=$load_ret
 					fi
