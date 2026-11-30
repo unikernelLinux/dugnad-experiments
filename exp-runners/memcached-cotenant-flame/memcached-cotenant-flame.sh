@@ -416,6 +416,9 @@ run() {
 			local target_console="console-$node_target"
 			local target_log="boot-$node_target.log"
 
+			# Queue and IRQ setup; must follow any change to the online CPUs.
+			_pty_send "$target_console" "$target_log" \
+				"/exp/net-affinity.sh" "NETAFF_${system}" 60 &&
 			_pty_send "$target_console" "$target_log" "echo $somaxconn_min > /proc/sys/net/core/somaxconn" "SOMAXCONN_${system}" 10
 			local mc_ret=$?
 			if [ "$mc_ret" -eq "0" ]; then

@@ -238,6 +238,28 @@ weighted_split() {
 # boot_or_replace captures its entire stdout to parse the returned
 # node_name line, and boot() prints several openstack console commands'
 # output unredirected.
+# replacement_claims_file <failure_log>
+#
+# Replacement nodes that boot_or_replace has taken in the current round of
+# parallel boots. Lives next to the failure log.
+replacement_claims_file() {
+	echo "${1%/*}/replacement-claims.txt"
+}
+
+# reset_replacement_claims <failure_log>
+#
+# Call before each round of parallel boot_or_replace calls.
+reset_replacement_claims() {
+	: > "$(replacement_claims_file "$1")"
+}
+
+# duplicate_nodes <node_name...>
+#
+# Prints each non-empty name that occurs more than once.
+duplicate_nodes() {
+	printf '%s\n' "$@" | grep -v '^$' | sort | uniq -d
+}
+
 boot_or_replace() {
 	local node_type=$1 node_name=$2 in_use_node_names=$3 failure_log=$4
 	shift 4
@@ -254,7 +276,16 @@ boot_or_replace() {
 		cleanup "$node_name" > /dev/null
 		tried_nodes="$tried_nodes $node_name"
 
-		node_name=$(checkout_node "$node_type" "$tried_nodes")
+		# Driver slots boot in parallel. Pick and record the replacement
+		# under one lock, so two failed slots cannot take the same node.
+		local claims
+		claims=$(replacement_claims_file "$failure_log")
+		node_name=$({
+			flock 9
+			pick=$(checkout_node "$node_type" "$tried_nodes $(tr '\n' ' ' < "$claims")") || exit 1
+			echo "$pick" >> "$claims"
+			echo "$pick"
+		} 9>> "$claims")
 		if [[ $? -ne 0 ]]; then
 			echo "boot_or_replace: '$node_type' exhausted, no replacement available" >&2
 			return 1

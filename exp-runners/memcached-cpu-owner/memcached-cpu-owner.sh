@@ -2,14 +2,15 @@
 
 EXP_NAME="memcached-cpu-owner"
 
-# Mutilate workload parameters approximating Twitter cache trace characteristics:
-#   - Zipfian theta 0.99: heavy key skew observed in Twitter cluster traces
+# Mutilate workload parameters:
 #   - 10% sets: Twitter caches are read-dominated (~90% GETs)
-#   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
+#   - Key/value sizes and inter-arrival timing: mutilate's built-in
+#     fb_key/fb_value/fb_ia, approximating Facebook's "ETC" request
+#     stream (Atikoglu et al., SIGMETRICS 2012) -- see mutilate/README.md.
 KEYSPACE=500000
 UPDATE_FRAC=0.2
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 BENCH_TIME=20
 
 # WARMUP_TIME lets the open-loop queue settle at each level's target rate
@@ -357,6 +358,9 @@ run() {
 				# -- the kernel clamps listen()'s backlog to
 				# min(somaxconn, -b), so -b alone would otherwise still get
 				# silently capped back down.
+				# Queue and IRQ setup; must follow any change to the online CPUs.
+				_pty_send "$target_console" "$target_log" \
+					"/exp/net-affinity.sh" "NETAFF_${system}_${iter}" 60 &&
 				_pty_send "$target_console" "$target_log" \
 					"echo $mc_conns > /proc/sys/net/core/somaxconn" \
 					"SOMAXCONN_${system}_${iter}" \
@@ -407,7 +411,7 @@ run() {
 							# ${qps} filename component below.
 							for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
 								sample_owners $target_ip $qps $protocol &
-								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
+								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
 								fin=$?
 								[ "$fin" -ne "0" ] && break
 							done

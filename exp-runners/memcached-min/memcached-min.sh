@@ -2,14 +2,15 @@
 
 EXP_NAME="memcached-min"
 
-# Mutilate workload parameters approximating Twitter cache trace characteristics:
-#   - Zipfian theta 0.99: heavy key skew observed in Twitter cluster traces
+# Mutilate workload parameters:
 #   - 10% sets: Twitter caches are read-dominated (~90% GETs)
-#   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
+#   - Key/value sizes and inter-arrival timing: mutilate's built-in
+#     fb_key/fb_value/fb_ia, approximating Facebook's "ETC" request
+#     stream (Atikoglu et al., SIGMETRICS 2012) -- see mutilate/README.md.
 KEYSPACE=500000
 UPDATE_FRAC=0.2
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 BENCH_TIME=60
 
 # QPS-vs-latency sweep: mutilate's --scan=min:max:step runs one internal
@@ -314,6 +315,9 @@ run() {
 						"TOPO_${system}_${iter}" \
 						30
 
+					# Queue and IRQ setup; must follow any change to the online CPUs.
+					_pty_send "$target_console" "$target_log" \
+						"/exp/net-affinity.sh" "NETAFF_${system}_${iter}" 60 &&
 					_pty_send "$target_console" "$target_log" \
 					"echo $mc_conns > /proc/sys/net/core/somaxconn" \
 					"SOMAXCONN_${system}_${iter}" \
@@ -340,7 +344,7 @@ run() {
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 4 -C $DRIVER_CONNS $bench_extra -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME --scan=$QPS_SCAN_MIN:$QPS_SCAN_MAX:$QPS_SCAN_STEP > /tmp/mutilate-${system}-${iter}.out 2>&1"
 						fin=$?
 					else
 						fin=$load_ret

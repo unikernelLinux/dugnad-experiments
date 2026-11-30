@@ -13,8 +13,8 @@ EXP_NAME="memcached-batch-hist"
 # treats as its single-app baseline.
 KEYSPACE=500000
 UPDATE_FRAC=0.1
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 BENCH_TIME=30
 WARMUP_TIME=0
 
@@ -282,6 +282,9 @@ run() {
 
 			# net.core.somaxconn must be raised to at least mc_conns too --
 			# the kernel clamps listen()'s backlog to min(somaxconn, -b).
+			# Queue and IRQ setup; must follow any change to the online CPUs.
+			_pty_send "$target_console" "$target_log" \
+				"/exp/net-affinity.sh" "NETAFF_${iter}" 60 &&
 			_pty_send "$target_console" "$target_log" \
 				"echo $mc_conns > /proc/sys/net/core/somaxconn" \
 				"SOMAXCONN_${iter}" \
@@ -343,7 +346,7 @@ run() {
 						# content-changed check).
 						$target_ssh "echo reset $qps > /tmp/batchctl"
 
-						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 96 -d 96 -c $AGENT_CONNS -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${iter}-${qps}.stats > /tmp/mutilate-${iter}-${qps}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 96 -d 96 -c $AGENT_CONNS -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${iter}-${qps}.stats > /tmp/mutilate-${iter}-${qps}.out 2>&1"
 						fin=$?
 
 						# Dump this level's cumulative histogram, then give the

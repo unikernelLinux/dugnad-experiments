@@ -659,6 +659,9 @@ run() {
 					launch_b="ulimit -n 65536; taskset -c $COREGROUP_B memcached $mc_args_b &"
 				fi
 
+				# Queue and IRQ setup; must follow any change to the online CPUs.
+				_pty_send "$target_console" "$target_log" \
+					"/exp/net-affinity.sh" "NETAFF_${system}_${iter}" 60 &&
 				_pty_send "$target_console" "$target_log" "echo $somaxconn_min > /proc/sys/net/core/somaxconn" "SOMAXCONN_${system}_${iter}" 10
 				local mc_ret=$?
 				if [ "$mc_ret" -eq "0" ]; then

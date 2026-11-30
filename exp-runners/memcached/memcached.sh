@@ -2,14 +2,15 @@
 
 EXP_NAME="memcached"
 
-# Mutilate workload parameters approximating Twitter cache trace characteristics:
-#   - Zipfian theta 0.99: heavy key skew observed in Twitter cluster traces
+# Mutilate workload parameters:
 #   - 10% sets: Twitter caches are read-dominated (~90% GETs)
-#   - Key sizes 16-64 bytes, values 64-1024 bytes: approximates Twitter ETC
+#   - Key/value sizes and inter-arrival timing: mutilate's built-in
+#     fb_key/fb_value/fb_ia, approximating Facebook's "ETC" request
+#     stream (Atikoglu et al., SIGMETRICS 2012) -- see mutilate/README.md.
 KEYSPACE=500000
 UPDATE_FRAC=0.1
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 BENCH_TIME=30
 
 # WARMUP_TIME lets the open-loop queue settle at each level's target rate
@@ -34,7 +35,7 @@ WARMUP_TIME=0
 # as unthrottled/closed-loop (fire as fast as possible), not "no load",
 # so it wouldn't land at the low end of the curve.
 QPS_SCAN_MIN=80000
-QPS_SCAN_MAX=1600000
+QPS_SCAN_MAX=2400000
 QPS_SCAN_STEP=80000
 
 # -m for the *-evict arms. Smaller than the loaded dataset, so each SET must
@@ -53,7 +54,6 @@ ITERS="1 2 3"
 # Agent threads, split across the recruited agents by CPU count via
 # weighted_split() (common/inventory.sh).
 TOTAL_AGENT_THREADS=250
-DRIVER_CONNS=8
 # Connections per agent thread (mutilate -c; the master sends it to the
 # agents). Total agent connections = TOTAL_AGENT_THREADS * AGENT_CONNS.
 AGENT_CONNS=4
@@ -71,6 +71,10 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # default with 20 queues is 194, and the card then drops packets
 # (rx_brb_discard) from about 1.6M QPS. 4078 is the card's maximum.
 RX_RING=4078
+# fc830 target (mlx5 NIC): the CPUs left online, 10 cores on socket 0 (the
+# NIC's node) and 10 on socket 1. fc830 CPU N is on socket N mod 4. The
+# receive ring stays at the driver default. Other targets keep all CPUs.
+FC830_TARGET_CPUS="0 4 8 12 16 20 24 28 32 36 1 5 9 13 17 21 25 29 33 37"
 TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable transparent_hugepage=never"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
@@ -259,6 +263,11 @@ run() {
 	# Query hardware properties of the target node from nodes.csv.
 	local server_threads
 	server_threads=$(server_threads "$node_target")
+	local target_cpus=""
+	if [ "$(node_field "$node_target" node_type)" == "fc830" ]; then
+		target_cpus="$FC830_TARGET_CPUS"
+		server_threads=$(echo $target_cpus | wc -w)
+	fi
 	local node_mem_mb
 	node_mem_mb=$(node_field "$node_target" memory_mb)
 	# 4096 MB: >= 7x the ~600 MB dataset, so the non-evict arms never evict.
@@ -273,21 +282,7 @@ run() {
 	done
 	agent_thread_shares=($(weighted_split "$TOTAL_AGENT_THREADS" "${agent_weights[@]}"))
 
-	# memcached's own -c (max simultaneous connections) must cover every
-	# connection the mutilate cluster actually opens: the master's own -C
-	# override (DRIVER_CONNS, below) plus the agents' TOTAL_AGENT_THREADS
-	# (agents here get no explicit -c of their own, so they're at
-	# mutilate's default of 1 connection per thread, i.e. total agent
-	# connections == TOTAL_AGENT_THREADS exactly) -- otherwise memcached
-	# silently starts closing/rejecting connections mid-benchmark once its
-	# compiled-in default (1024) is exceeded.
-	#
-	# *2: last-ditch experiment (2026-10-15) -- doubling -c/-b/somaxconn
-	# (all three sized off this one value, below) in case the real
-	# constraint is simply more headroom than the formula above provides,
-	# despite the accept-queue-drain fix in vanilla memcached not having
-	# resolved the Recv-Q=40 stall on its own.
-	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * AGENT_CONNS + 3 * server_threads) * 2 ))
+	local mc_conns=$(( (1 + TOTAL_AGENT_THREADS * AGENT_CONNS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
 	     "-> memcached -t ${server_threads} -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast,hashpower=19"
@@ -308,7 +303,7 @@ run() {
 	# Cumulative TCP, softnet and NIC counters. One snapshot before the
 	# sweep and one after each level; the difference of two snapshots is
 	# the level's own count. Failure is not fatal: the file is then empty.
-	local net_counters='cat /proc/net/netstat /proc/net/snmp; echo softnet_stat; cat /proc/net/softnet_stat; grep -H . /sys/class/net/*/statistics/*; for i in /sys/class/net/*; do ethtool -S ${i##*/} 2>/dev/null; done; ethtool -g eth0 2>/dev/null'
+	local net_counters='cat /proc/net/netstat /proc/net/snmp; echo softnet_stat; cat /proc/net/softnet_stat; grep -H . /sys/class/net/*/statistics/*; for i in /sys/class/net/*; do ethtool -S ${i##*/} 2>/dev/null; ethtool -g ${i##*/} 2>/dev/null; done'
 
 	# No --binary here: agents never read their own command-line binary
 	# flag when serving a benchmark round -- prep_agent() broadcasts a
@@ -372,13 +367,29 @@ run() {
 				# -- the kernel clamps listen()'s backlog to
 				# min(somaxconn, -b), so -b alone would otherwise still get
 				# silently capped back down.
+				local cpu_ret=0
+				if [ -n "$target_cpus" ]; then
+					# Offline every CPU that is not in target_cpus, then
+					# re-probe the NIC: the driver keeps its boot-time IRQ
+					# hints when CPUs go offline.
+					_pty_send "$target_console" "$target_log" \
+						"for c in /sys/devices/system/cpu/cpu[0-9]*; do case ' $target_cpus ' in *\" \${c##*cpu} \"*) ;; *) echo 0 > \$c/online ;; esac; done; cat /sys/devices/system/cpu/online; [ \$(nproc) -eq $server_threads ]" \
+						"CPUS_${system}_${iter}" 120 &&
+					_pty_send "$target_console" "$target_log" \
+						"/exp/nic-reprobe.sh" "REPROBE_${system}_${iter}" 120
+					cpu_ret=$?
+				fi
+				# Queue and IRQ setup; must follow any change to the online CPUs.
+				[ "$cpu_ret" -eq "0" ] &&
+				_pty_send "$target_console" "$target_log" \
+					"/exp/net-affinity.sh" "NETAFF_${system}_${iter}" 60 &&
 				_pty_send "$target_console" "$target_log" \
 					"echo $mc_conns > /proc/sys/net/core/somaxconn" \
 					"SOMAXCONN_${system}_${iter}" \
 					10
 				local mc_ret=$?
 
-				if [ "$mc_ret" -eq "0" ]; then
+				if [ "$mc_ret" -eq "0" ] && [ -z "$target_cpus" ]; then
 					set_rx_ring "$target_ssh" "$RX_RING"
 					mc_ret=$?
 				fi
@@ -428,8 +439,13 @@ run() {
 							$target_ssh "$net_counters" > "netcnt-target-${system}-${protocol}-${iter}-pre.txt" 2>/dev/null
 							$ssh "$net_counters" > "netcnt-master-${system}-${protocol}-${iter}-pre.txt" 2>/dev/null
 							for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
-								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -c $AGENT_CONNS -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
+								# Target CPU time (idle, softirq, ...) for this load
+								# point = post minus pre. The window includes
+								# mutilate connection setup.
+								$target_ssh "grep -E '^(cpu|softirq)' /proc/stat" > "procstat-target-${system}-${protocol}-${iter}-${qps}-pre.txt" 2>/dev/null
+								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -c $AGENT_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
 								fin=$?
+								$target_ssh "grep -E '^(cpu|softirq)' /proc/stat" > "procstat-target-${system}-${protocol}-${iter}-${qps}-post.txt" 2>/dev/null
 								$target_ssh "$net_counters" > "netcnt-target-${system}-${protocol}-${iter}-${qps}.txt" 2>/dev/null
 								$ssh "$net_counters" > "netcnt-master-${system}-${protocol}-${iter}-${qps}.txt" 2>/dev/null
 

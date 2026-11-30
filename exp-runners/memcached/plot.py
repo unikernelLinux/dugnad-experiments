@@ -58,9 +58,55 @@ def load_level(system, protocol, qps):
     return pd.DataFrame(rows) if rows else None
 
 
-for protocol in PROTOCOLS:
+# Upper QPS bound of the second, low-load plot (its own PDF).
+LOW_LOAD_MAX_QPS = 600000
+
+
+def draw(series, protocol, outname, max_qps=None):
+    # series: {system: DataFrame indexed by target QPS}. max_qps keeps only
+    # the levels at or below it and lets the y axis fit that data.
     fig, ax_latency = plt.subplots()
-    any_data = False
+
+    for system, grouped in series.items():
+        if max_qps is not None:
+            grouped = grouped[grouped.index <= max_qps]
+        if grouped.empty:
+            continue
+
+        color = COLORS[system]
+        x = grouped.index / 1e6
+
+        ax_latency.plot(x, grouped['p99_mean'], marker='o', color=color,
+                         linestyle='-', linewidth=1.5, label=f'{system} p99 latency')
+        ax_latency.plot(x, grouped['avg_mean'], marker='s', color=color,
+                         linestyle='--', linewidth=1.5, alpha=0.8,
+                         label=f'{system} mean latency')
+        ax_latency.fill_between(x, grouped['avg_mean'] - grouped['avg_std'],
+                                 grouped['avg_mean'] + grouped['avg_std'],
+                                 color=color, alpha=0.15)
+
+    ax_latency.set_xlabel('Requested QPS, target (in Millions)')
+    ax_latency.set_ylabel('Read latency (µs)')
+    title = f'Latency vs. requested load — baseline vs upcall ({protocol})\n'
+    ax_latency.legend(fontsize='small')
+    if max_qps is None:
+        title += '(mean ±1 std dev across iterations, and p99)'
+        ax_latency.set_ybound(lower=0, upper=2000)
+        ax_latency.axhline(y=1000, color='r', linestyle='--')
+    else:
+        title += f'(up to {max_qps // 1000}k QPS; mean ±1 std dev, and p99)'
+        ax_latency.set_xlim(0, max_qps / 1e6)
+        ax_latency.set_ylim(bottom=0)
+    ax_latency.set_title(title)
+
+    fig.tight_layout()
+    fig.savefig(outname)
+    plt.close(fig)
+    print(f'wrote {outname}')
+
+
+for protocol in PROTOCOLS:
+    series = {}
 
     for system in SYSTEMS:
         levels = discover_qps_levels(system, protocol)
@@ -83,40 +129,15 @@ for protocol in PROTOCOLS:
             print(f'no usable samples (after WARMUP_TIME={WARMUP_TIME}s) for {system}/{protocol}, skipping')
             continue
 
-        any_data = True
         # avg_std is across the ITERS repeats at each level (run-to-run
         # variability of the mean), not per-request latency variability
         # within a run -- that's a separate, real distinction worth having
         # in mind when reading the band below.
-        grouped = pd.DataFrame(level_rows).set_index('target').sort_index()
+        series[system] = pd.DataFrame(level_rows).set_index('target').sort_index()
 
-        color = COLORS[system]
-        x = grouped.index / 1e6
-
-        ax_latency.plot(x, grouped['p99_mean'], marker='o', color=color,
-                         linestyle='-', linewidth=1.5, label=f'{system} p99 latency')
-        ax_latency.plot(x, grouped['avg_mean'], marker='s', color=color,
-                         linestyle='--', linewidth=1.5, alpha=0.8,
-                         label=f'{system} mean latency')
-        ax_latency.fill_between(x, grouped['avg_mean'] - grouped['avg_std'],
-                                 grouped['avg_mean'] + grouped['avg_std'],
-                                 color=color, alpha=0.15)
-
-    if not any_data:
+    if not series:
         print(f'no data found for {protocol}')
-        plt.close(fig)
         continue
 
-    ax_latency.set_xlabel('Requested QPS, target (in Millions)')
-    ax_latency.set_ylabel('Read latency (µs)')
-    ax_latency.set_title(f'Latency vs. requested load — baseline vs upcall ({protocol})\n'
-                          '(mean ±1 std dev across iterations, and p99)')
-    ax_latency.legend(fontsize='small')
-    ax_latency.set_ybound(lower=0, upper=2000)
-
-    plt.axhline(y=1500, color='r', linestyle='--')
-    plt.tight_layout()
-    outname = f'qps-latency-{protocol}.pdf'
-    plt.savefig(outname)
-    plt.close(fig)
-    print(f'wrote {outname}')
+    draw(series, protocol, f'qps-latency-{protocol}.pdf')
+    draw(series, protocol, f'qps-latency-{protocol}-low.pdf', LOW_LOAD_MAX_QPS)

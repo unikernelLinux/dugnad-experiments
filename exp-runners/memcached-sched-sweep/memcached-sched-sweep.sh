@@ -17,8 +17,8 @@ EXP_NAME="memcached-sched-sweep"
 # bump reproduces.
 KEYSPACE=500000
 UPDATE_FRAC=0.2
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 
 QPS_LEVELS=(900000 1000000 1100000 1200000 1300000 1400000 1500000)
 BENCH_TIME=20
@@ -175,7 +175,7 @@ _pty_send() {
 # per level (not --scan) so each level's TCP-counter deltas map to one rate.
 bench() {
 	local mssh=$1 tip=$2 qps=$3 stats=$4 out=$5
-	timeout "$BENCH_TIMEOUT" $mssh "ulimit -n 65536; mutilate --binary -s $tip -D 32 -d 64 -C $DRIVER_CONNS $BENCH_EXTRA $MEASURE_QPS_FLAG -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=$stats > $out 2>&1"
+	timeout "$BENCH_TIMEOUT" $mssh "ulimit -n 65536; mutilate --binary -s $tip -D 32 -d 64 -C $DRIVER_CONNS $BENCH_EXTRA $MEASURE_QPS_FLAG -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=$stats > $out 2>&1"
 }
 
 run() {
@@ -267,6 +267,9 @@ run() {
 				exit 1
 			fi
 
+			# Queue and IRQ setup; must follow any change to the online CPUs.
+			_pty_send "$target_console" "$target_log" \
+				"/exp/net-affinity.sh" "NETAFF_${system}" 60 &&
 			_pty_send "$target_console" "$target_log" "echo $mc_conns > /proc/sys/net/core/somaxconn" "SOMAXCONN_${system}" 10
 			local mc_ret=$?
 

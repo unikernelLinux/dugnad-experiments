@@ -13,8 +13,8 @@ EXP_NAME="memcached-txlat-sweep"
 # observed under); -d 8 (closed-loop) is where the bump is most pronounced.
 KEYSPACE=500000
 UPDATE_FRAC=0.2
-KEYSIZE="fixed:64"
-VALUESIZE="uniform:1024"
+KEYSIZE="fb_key"
+VALUESIZE="fb_value"
 
 # 900K-1.4M in 100K steps -- brackets the bump with a clean point on either
 # side. 20s per level.
@@ -327,6 +327,9 @@ run() {
 			local mc_env=""
 			[ "$system" == "upcall" ] && mc_env="UPCALL_BATCH_STATS=/tmp/batch-cont.csv UPCALL_BATCH_CTL=/tmp/batchctl UPCALL_BATCH_INTERVAL_MS=25 "
 
+			# Queue and IRQ setup; must follow any change to the online CPUs.
+			_pty_send "$target_console" "$target_log" \
+				"/exp/net-affinity.sh" "NETAFF_${system}" 60 &&
 			_pty_send "$target_console" "$target_log" \
 				"echo $mc_conns > /proc/sys/net/core/somaxconn" \
 				"SOMAXCONN_${system}" \
@@ -366,7 +369,7 @@ run() {
 						# monitor's content-changed check). Upcall only.
 						[ "$system" == "upcall" ] && $target_ssh "echo reset $qps > /tmp/batchctl"
 
-						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i exponential:2 --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=/tmp/mutilate-${system}-${qps}.stats > /tmp/mutilate-${system}-${qps}.out 2>&1"
+						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=/tmp/mutilate-${system}-${qps}.stats > /tmp/mutilate-${system}-${qps}.out 2>&1"
 						fin=$?
 
 						# Dump (its "on 1" line verifies it was enabled), then disable.

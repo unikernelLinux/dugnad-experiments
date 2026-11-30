@@ -175,6 +175,7 @@ for ((exp_idx = 0; exp_idx < ${#EXPS[@]}; exp_idx++)); do
 	BOOT_PIDS+=($!); BOOT_OUTS+=("$target_out")
 
 	DRIVER_BOOT_OUTS=()
+	reset_replacement_claims "$FAILURE_LOG"
 	for ((i = 0; i < NUM_DRIVERS; i++)); do
 		out=$(mktemp)
 		boot_or_replace "" "${NODE_DRIVERS[$i]}" "$CHECKOUT_EXCLUDE" "$FAILURE_LOG" \
@@ -213,6 +214,14 @@ for ((exp_idx = 0; exp_idx < ${#EXPS[@]}; exp_idx++)); do
 		fi
 	done
 	rm -f "${BOOT_OUTS[@]}"
+
+	# Guard: one node in two slots starts two mutilate agents on it and hangs
+	# the master.
+	DUP_NODES=$(duplicate_nodes "$NODE_TARGET" "${NODE_DRIVERS[@]}")
+	if [[ -n "$DUP_NODES" ]]; then
+		echo "FATAL: node assigned to more than one slot: $DUP_NODES" >&2
+		BOOT_FAILED=1
+	fi
 
 	if [[ $BOOT_FAILED -ne 0 ]]; then
 		[[ -n "$NODE_TARGET" ]] && cleanup "$NODE_TARGET"

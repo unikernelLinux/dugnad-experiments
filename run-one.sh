@@ -102,6 +102,7 @@ boot_once "$NODE_TARGET" "$FAILURE_LOG" \
 BOOT_PIDS+=($!); BOOT_OUTS+=("$target_out")
 
 DRIVER_BOOT_OUTS=()
+reset_replacement_claims "$FAILURE_LOG"
 for ((i = 0; i < NUM_DRIVERS; i++)); do
 	out=$(mktemp)
 	boot_or_replace "" "${NODE_DRIVERS[$i]}" "$CHECKOUT_EXCLUDE" "$FAILURE_LOG" \
@@ -137,6 +138,14 @@ for i in "${!DRIVER_BOOT_OUTS[@]}"; do
 	fi
 done
 rm -f "${BOOT_OUTS[@]}"
+
+# Guard: one node in two slots starts two mutilate agents on it and hangs
+# the master.
+DUP_NODES=$(duplicate_nodes "$NODE_TARGET" "${NODE_DRIVERS[@]}")
+if [[ -n "$DUP_NODES" ]]; then
+	echo "FATAL: node assigned to more than one slot: $DUP_NODES" >&2
+	BOOT_FAILED=1
+fi
 
 # Still inside experiments/$EXP here: any node that DID boot successfully
 # needs cleanup() (console/yar teardown) before we give up.
