@@ -1,7 +1,7 @@
 #!/bin/bash
 # common/buildcache.sh -- shared content-addressed cache for build() outputs
 # (kernels, initramfs', mutilate binaries) so experiments with an identical
-# build recipe (most of them share one kairos checkout + one mutilate
+# build recipe (most of them share one dugnad checkout + one mutilate
 # upstream) don't pay a full rebuild every time, regardless of which
 # experiment happens to build first.
 
@@ -13,7 +13,7 @@ BUILD_CACHE_DIR="${BUILD_CACHE_DIR:-$(pwd)/build-cache}"
 # uncommitted tweak (e.g. memcached-stats.sh's own savedconfig sed, or
 # memcached.sh's own locally-patched mutilate clone) changes the key instead
 # of silently colliding with the unmodified tree's cache entry. Caller is
-# responsible for including any gitignored nested checkout (e.g. kairos'
+# responsible for including any gitignored nested checkout (e.g. dugnad'
 # own linux/) as a separate repo_state_hash component -- a parent repo's
 # diff/status never sees into a gitignored subdirectory.
 repo_state_hash() {
@@ -23,7 +23,7 @@ repo_state_hash() {
 # cache_key <token>...
 #
 # Combines any number of hash/tag tokens (e.g. several repo_state_hash
-# results plus a literal tag like "baseline"/"kairos") into one key.
+# results plus a literal tag like "baseline"/"dugnad") into one key.
 cache_key() {
 	printf '%s\n' "$@" | sha256sum | cut -d' ' -f1
 }

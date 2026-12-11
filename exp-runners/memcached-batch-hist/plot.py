@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 #
-# Kairos completion-batch-size histogram vs QPS (single-app performance
-# sweep, kairos only -- baseline isn't linked against libkairos). Reads per
+# Dugnad completion-batch-size histogram vs QPS (single-app performance
+# sweep, dugnad only -- baseline isn't linked against libdugnad). Reads per
 # iteration/QPS level:
-#   batchhist-<iter>-<qps>.txt   libkairos KAIROS_BATCH_CTL dump
+#   batchhist-<iter>-<qps>.txt   libdugnad DUGNAD_BATCH_CTL dump
 #                                ("=batch size count" section, linear
 #                                buckets 0..batch_size; also "=utime"/
 #                                "=ktime" log2(ns) sections, unused here)
@@ -129,7 +129,7 @@ for i, (col, lbl) in enumerate([('mean_batch', 'mean'), ('p50_batch', 'p50'), ('
     ax.plot(df['qps'] / 1e6, df[col], marker=marker, color=color, label=lbl)
 ax.set_xlabel('Requested QPS (M)')
 ax.set_ylabel('Completion batch size')
-ax.set_title('Kairos completion-batch size vs QPS')
+ax.set_title('Dugnad completion-batch size vs QPS')
 ax.legend(fontsize='small')
 
 # Heatmap: normalized PMF (rows=QPS level, cols=batch size bucket), so the
@@ -145,7 +145,7 @@ ax.set_ylabel('Requested QPS (M)')
 ax.set_title('Batch-size PMF across the QPS sweep')
 fig.colorbar(im, ax=ax, label='fraction of completions')
 
-fig.suptitle('Kairos completion-batch-size histogram -- single-app QPS sweep')
+fig.suptitle('Dugnad completion-batch-size histogram -- single-app QPS sweep')
 plt.tight_layout()
 plt.savefig('batch-hist-vs-qps.pdf')
 plt.close()
@@ -155,10 +155,10 @@ print()
 print(df.to_string(index=False))
 
 
-# --- Per-manager event-placement counters (kairos only) ---
+# --- Per-manager event-placement counters (dugnad only) ---
 #
 # Reads mgrstats-<iter>-<qps>.txt: a dump of
-# /sys/kernel/debug/kairos/managers/<id> ("local"/"remote_not_ours"/
+# /sys/kernel/debug/dugnad/managers/<id> ("local"/"remote_not_ours"/
 # "remote_full"/"place_lost", each a running total since manager creation).
 # The counters have no reset, so each level's own contribution is the delta
 # against the previous cumulative snapshot -- mgrstats-<iter>-0.txt (taken
@@ -206,7 +206,7 @@ else:
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS (M)')
     ax.set_ylabel('events this level, summed across iters (log)')
-    ax.set_title('Kairos event-placement counters vs QPS')
+    ax.set_title('Dugnad event-placement counters vs QPS')
     ax.legend(fontsize='small')
 
     # Stacked fraction of placement outcomes per level -- local is the
@@ -225,7 +225,7 @@ else:
     ax.set_title('Placement outcome mix vs QPS')
     ax.legend(fontsize='small')
 
-    fig.suptitle('Kairos per-manager event-placement counters -- single-app QPS sweep')
+    fig.suptitle('Dugnad per-manager event-placement counters -- single-app QPS sweep')
     plt.tight_layout()
     plt.savefig('mgrstats-vs-qps.pdf')
     plt.close()

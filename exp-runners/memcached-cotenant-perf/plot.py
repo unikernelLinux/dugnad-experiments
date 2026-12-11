@@ -9,10 +9,10 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
-SYSTEMS = ['baseline', 'kairos']
+SYSTEMS = ['baseline', 'dugnad']
 # ascii vs binary wire protocol -- kept as fully separate tables/plots
 # (separate output files per protocol), not overlaid, so a protocol-driven
-# shift in the baseline/kairos comparison itself isn't visually muddled
+# shift in the baseline/dugnad comparison itself isn't visually muddled
 # together with it.
 PROTOCOLS = ['ascii', 'binary']
 INSTANCES = ['a', 'b']
@@ -21,7 +21,7 @@ INSTANCES = ['a', 'b']
 # and in grayscale.
 COLORS = {
     ('baseline', 'a'): 'tab:blue', ('baseline', 'b'): 'tab:purple',
-    ('kairos', 'a'): 'tab:orange', ('kairos', 'b'): 'tab:red',
+    ('dugnad', 'a'): 'tab:orange', ('dugnad', 'b'): 'tab:red',
 }
 
 # Same order as memcached-cotenant-perf.sh's PERF_EVENTS -- keep in sync.
@@ -64,7 +64,7 @@ for protocol in PROTOCOLS:
         print(f'{system}-{instance}/{protocol} IPC: {compute_ipc(c):.3f}')
 
     # Grouped bar chart with both system and instance as grouping
-    # dimensions -- this is exactly where the design hypotheses (kairos's
+    # dimensions -- this is exactly where the design hypotheses (dugnad's
     # cpu-migrations ≈0 both instances, LLC-load-misses low both
     # instances) get tested per-instance, not just aggregated across the
     # whole target.
@@ -85,7 +85,7 @@ for protocol in PROTOCOLS:
     ax.set_xticks(x + width * (len(bars) - 1) / 2)
     ax.set_xticklabels(EVENTS, rotation=45, ha='right')
     ax.set_ylabel('count (log scale)')
-    ax.set_title(f'perf stat counters — baseline vs kairos, per instance ({protocol}, co-tenancy, saturated)')
+    ax.set_title(f'perf stat counters — baseline vs dugnad, per instance ({protocol}, co-tenancy, saturated)')
     ax.legend()
     plt.tight_layout()
     outname = f'perf-counters-{protocol}.pdf'

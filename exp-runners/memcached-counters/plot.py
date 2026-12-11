@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 COUNTERS = ['idle', 'spread', 'saturated']
-FILE_RE = re.compile(r'^counters-kairos-(\d+)-(\d+)\.out$')
+FILE_RE = re.compile(r'^counters-dugnad-(\d+)-(\d+)\.out$')
 ROW_RE = re.compile(
     r'^cpu\s+\d+:\s+idle\s+(\d+)\s+spread\s+(\d+)\s+saturated\s+(\d+)\s*$'
 )
@@ -36,7 +36,7 @@ def load_snapshot(path):
 def load_deltas():
     snapshots = {}
 
-    for path_string in glob.glob('counters-kairos-*-*.out'):
+    for path_string in glob.glob('counters-dugnad-*-*.out'):
         path = Path(path_string)
         match = FILE_RE.match(path.name)
         if not match:
@@ -77,13 +77,13 @@ else:
 
     axis.set_xlabel('Requested QPS (millions)')
     axis.set_ylabel('Counter delta')
-    axis.set_title('Kairos scheduler counters by requested load')
+    axis.set_title('Dugnad scheduler counters by requested load')
     axis.set_xticks(positions)
     axis.set_xticklabels([f'{qps / 1e6:g}' for qps in grouped.index], rotation=45)
     axis.legend()
     axis.grid(axis='y', alpha=0.3)
 
     fig.tight_layout()
-    fig.savefig('kairos-counters.pdf')
+    fig.savefig('dugnad-counters.pdf')
     plt.close(fig)
-    print('wrote kairos-counters.pdf')
+    print('wrote dugnad-counters.pdf')

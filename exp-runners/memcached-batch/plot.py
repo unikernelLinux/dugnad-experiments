@@ -23,7 +23,7 @@ COLUMNS = ['avg', 'min', 'p1', 'p5', 'p10', 'p90', 'p95', 'p99', 'qps', 'target'
 
 def load_scan_points(batch_size):
     rows = []
-    for path in sorted(glob.glob(f'mutilate-kairos-{batch_size}-*.out')):
+    for path in sorted(glob.glob(f'mutilate-dugnad-{batch_size}-*.out')):
         print(f'loading {path} …', flush=True)
         with open(path) as f:
             for line in f:
@@ -61,7 +61,7 @@ else:
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
     ax_latency.set_ylabel('p99 read latency (µs)')
     ax_qps.set_ylabel('Achieved QPS (in Millions)')
-    ax_latency.set_title('Kairos batch size: latency and achieved throughput vs. requested load')
+    ax_latency.set_title('Dugnad batch size: latency and achieved throughput vs. requested load')
 
     handles1, labels1 = ax_latency.get_legend_handles_labels()
     handles2, labels2 = ax_qps.get_legend_handles_labels()

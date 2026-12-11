@@ -43,7 +43,7 @@ def plot_column(df, size, col):
 dfs = {}
 for size in SIZES:
     rows = []
-    for system in  ['kairos', 'epoll', 'iouring' ]:
+    for system in  ['dugnad', 'epoll', 'iouring' ]:
         for clients in CLIENTS:
             (inst, cycles, misses, i_misses) = get_stats((system, clients, size))
             rows.append({'Size':size, 'System': system, 'Clients': clients,

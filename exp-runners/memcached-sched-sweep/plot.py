@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 #
-# Fair (uninstrumented) upcall-vs-baseline p99 crossover, alongside system-wide
+# Fair (uninstrumented) dugnad-vs-baseline p99 crossover, alongside system-wide
 # TCP counter deltas per level, both systems. If retransmits / timeouts /
 # out-of-order / backlog-drops rise in the crossover band, the bump is a TCP
-# send/receive interaction rather than the upcall call path.
+# send/receive interaction rather than the dugnad call path.
 #
 # Reads: mutilate-<sys>-<qps>.out   p99 + achieved QPS
 #        net-<sys>-<qps>-{pre,post}.txt   net-snap.sh (Tcp: / TcpExt: rows)
@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+SYSTEMS = ['baseline', 'dugnad']
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange'}
 # Distinct marker shapes too, not just color -- readable in black and white.
-MARKERS = {'baseline': 'o', 'upcall': 's'}
+MARKERS = {'baseline': 'o', 'dugnad': 's'}
 QPS_LEVELS = [900000, 1000000, 1100000, 1200000, 1300000, 1400000, 1500000]
 BENCH_TIME_S = 20
 
@@ -86,8 +86,8 @@ for system in SYSTEMS:
 
 df = pd.DataFrame(rows)
 piv = df.pivot(index='qps', columns='system', values='p99').sort_index()
-crossover = piv.index[(piv.get('upcall') > piv.get('baseline'))].tolist() \
-    if {'baseline', 'upcall'}.issubset(piv.columns) else []
+crossover = piv.index[(piv.get('dugnad') > piv.get('baseline'))].tolist() \
+    if {'baseline', 'dugnad'}.issubset(piv.columns) else []
 
 present = [c for c in COUNTERS if c in df.columns and df[c].notna().any()]
 
@@ -119,14 +119,14 @@ for ax, metric in zip(axes, panels):
 for ax in axes[n:]:
     ax.axis('off')
 
-fig.suptitle('Fair p99 crossover + TCP counters vs QPS — baseline vs upcall')
+fig.suptitle('Fair p99 crossover + TCP counters vs QPS — baseline vs dugnad')
 plt.tight_layout()
 plt.savefig('net-vs-qps.pdf')
 plt.close()
 print('wrote net-vs-qps.pdf')
 
 if crossover:
-    print(f'\ncrossover (upcall p99 > baseline p99) at QPS: {crossover}')
+    print(f'\ncrossover (dugnad p99 > baseline p99) at QPS: {crossover}')
 else:
     print('\nno crossover this run')
 print()

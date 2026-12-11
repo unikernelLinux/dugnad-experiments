@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 #
-# TX-path latency vs QPS, baseline vs upcall. Question: does the send side
+# TX-path latency vs QPS, baseline vs dugnad. Question: does the send side
 # (create->xmit) or delivery (xmit->ACK) diverge between the two systems in the
 # 900K-1.4M bump band, or are the distributions the same shape (ruling the send
 # side out)? Reads per system and QPS:
@@ -17,10 +17,10 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+SYSTEMS = ['baseline', 'dugnad']
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange'}
 # Distinct marker shapes too, not just color -- readable in black and white.
-MARKERS = {'baseline': 'o', 'upcall': 's'}
+MARKERS = {'baseline': 'o', 'dugnad': 's'}
 QPS_LEVELS = [900000, 1000000, 1100000, 1200000, 1300000, 1400000]
 
 READ_ROW_RE = re.compile(
@@ -102,8 +102,8 @@ for system in SYSTEMS:
         row.update(summ(sect.get('app', []), 'app'))
         row.update(summ(sect.get('napi', []), 'napi'))
         row.update(summ(sect.get('deliver', []), 'deliver'))
-        # Userspace batch-processing time (libupcall UPCALL_BATCH_CTL dump);
-        # upcall only. Same log2(ns) "=section upper count" shape.
+        # Userspace batch-processing time (libdugnad DUGNAD_BATCH_CTL dump);
+        # dugnad only. Same log2(ns) "=section upper count" shape.
         bsect, _ = parse_sections(f'batchsnap-{system}-{qps}.txt')
         row.update(summ(bsect.get('utime', []), 'utime'))
         row.update(summ(bsect.get('ktime', []), 'ktime'))
@@ -111,8 +111,8 @@ for system in SYSTEMS:
 
 df = pd.DataFrame(rows)
 piv = df.pivot(index='qps', columns='system', values='p99').sort_index()
-crossover = piv.index[(piv.get('upcall') > piv.get('baseline'))].tolist() \
-    if {'baseline', 'upcall'}.issubset(piv.columns) else []
+crossover = piv.index[(piv.get('dugnad') > piv.get('baseline'))].tolist() \
+    if {'baseline', 'dugnad'}.issubset(piv.columns) else []
 
 
 def shade(ax):
@@ -141,30 +141,30 @@ panel(axes[0], 'p99', 'mutilate p99 latency (µs)', 'p99 (µs)')
 panel(axes[1], 'app_p99_us', 'data-ready->response p99 (µs, log) — per-request app+wake', 'µs', logy=True)
 panel(axes[2], 'app_p999_us', 'data-ready->response p99.9 (µs, log)', 'µs', logy=True)
 panel(axes[3], 'rx_p99_us', 'arrival->socket p99 (µs, log) — RX processing', 'µs', logy=True)
-# Worker-loop halves (upcall only): utime = userspace batch processing
-# (return->next-entry), ktime = time inside upcall_submit (entry->return).
+# Worker-loop halves (dugnad only): utime = userspace batch processing
+# (return->next-entry), ktime = time inside dugnad_submit (entry->return).
 # If either p999 grows a ~2ms tail tracking the mutilate p99 bump (panel 0),
 # that half of the loop holds the straggler.
-panel(axes[4], 'utime_p99_us', 'userspace batch-processing p99 (µs, log) — upcall', 'µs', logy=True)
-panel(axes[5], 'utime_p999_us', 'userspace batch-processing p99.9 (µs, log) — upcall', 'µs', logy=True)
-panel(axes[6], 'ktime_p99_us', 'in-upcall_submit (kernel) p99 (µs, log) — upcall', 'µs', logy=True)
-panel(axes[7], 'ktime_p999_us', 'in-upcall_submit (kernel) p99.9 (µs, log) — upcall', 'µs', logy=True)
-# Event delivery delay (upcall only): post_event -> dequeue (the pure wait
+panel(axes[4], 'utime_p99_us', 'userspace batch-processing p99 (µs, log) — dugnad', 'µs', logy=True)
+panel(axes[5], 'utime_p999_us', 'userspace batch-processing p99.9 (µs, log) — dugnad', 'µs', logy=True)
+panel(axes[6], 'ktime_p99_us', 'in-dugnad_submit (kernel) p99 (µs, log) — dugnad', 'µs', logy=True)
+panel(axes[7], 'ktime_p999_us', 'in-dugnad_submit (kernel) p99.9 (µs, log) — dugnad', 'µs', logy=True)
+# Event delivery delay (dugnad only): post_event -> dequeue (the pure wait
 # before processing). If its p99/p999 grows a ~2ms tail tracking the mutilate
 # p99 bump (panel 0), the straggler is the internal channel/wake/delivery wait.
-panel(axes[8], 'deliver_p99_us', 'event delivery delay p99 (µs, log) — post->dequeue, upcall', 'µs', logy=True)
-panel(axes[9], 'deliver_p999_us', 'event delivery delay p99.9 (µs, log) — upcall', 'µs', logy=True)
+panel(axes[8], 'deliver_p99_us', 'event delivery delay p99 (µs, log) — post->dequeue, dugnad', 'µs', logy=True)
+panel(axes[9], 'deliver_p999_us', 'event delivery delay p99.9 (µs, log) — dugnad', 'µs', logy=True)
 for k in (10, 11):
     axes[k].axis('off')
 
-fig.suptitle('TX-path latency vs QPS — baseline vs upcall (does the send side track the bump?)')
+fig.suptitle('TX-path latency vs QPS — baseline vs dugnad (does the send side track the bump?)')
 plt.tight_layout()
 plt.savefig('txlat-vs-qps.pdf')
 plt.close()
 print('wrote txlat-vs-qps.pdf')
 
 if crossover:
-    print(f'\ncrossover (upcall p99 > baseline p99) at QPS: {crossover}')
+    print(f'\ncrossover (dugnad p99 > baseline p99) at QPS: {crossover}')
 print()
 # Localization view: p99 AND p999 of every segment side by side, so at the
 # straggler-regime load (~1100K) we can read off which segment's tail reaches

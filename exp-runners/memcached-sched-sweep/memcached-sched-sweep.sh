@@ -4,16 +4,16 @@ EXP_NAME="memcached-sched-sweep"
 
 # Fair (uninstrumented) bump comparison + TCP-counter snapshots.
 #
-# Prior instrumented runs showed every upcall worker-loop segment (recv, send,
+# Prior instrumented runs showed every dugnad worker-loop segment (recv, send,
 # channel dwell, wake) is µs at p99 and flat across load -- so the ~ms p99 bump
-# is NOT in upcall's event path. But the in-module histograms run only on the
-# upcall side, biasing the comparison (extra per-request ktime at -d 64 shifts
-# upcall's saturation left). This run removes that: wakelat stays OFF (mode 0)
-# so the upcall-vs-baseline p99 is fair, and instead we snapshot system-wide
+# is NOT in dugnad's event path. But the in-module histograms run only on the
+# dugnad side, biasing the comparison (extra per-request ktime at -d 64 shifts
+# dugnad's saturation left). This run removes that: wakelat stays OFF (mode 0)
+# so the dugnad-vs-baseline p99 is fair, and instead we snapshot system-wide
 # TCP counters (net-snap.sh) before/after each level on BOTH systems. If
 # RetransSegs / timeouts / OFO / backlog-drops rise specifically in the
 # crossover band, the bump is an interaction with TCP's send/receive dynamics
-# (not the upcall call path). -d 64 matches exp-runners/memcached where the
+# (not the dugnad call path). -d 64 matches exp-runners/memcached where the
 # bump reproduces.
 KEYSPACE=500000
 UPDATE_FRAC=0.2
@@ -47,12 +47,12 @@ build() {
 	rm -Rf $DRIVER_BUILD
 
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha dugnad_sha kernel_key baseline_key dugnad_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	dugnad_sha=$(git -C memcached/memcached rev-parse dugnad)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	dugnad_key=$(cache_key "$kernel_key" "$dugnad_sha" dugnad)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
@@ -70,28 +70,28 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$dugnad_key" memcached-dugnad-initrd.cpio.gz; then
+		echo "build cache hit: dugnad initrd"
 	else
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libdugnad
 		pushd memcached/memcached
-		git checkout upcalls
+		git checkout dugnad
 		rm -f memcached *.o config.status
 		popd
 		make init-clean
 		make app-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-dugnad-initrd.cpio.gz
+		cache_put "$dugnad_key" memcached-dugnad-initrd.cpio.gz
 	fi
 	popd
 
@@ -130,7 +130,7 @@ build() {
 		echo "Driver build failed: missing output files" >&2
 		exit 1
 	fi
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-dugnad-initrd.cpio.gz ]; then
 		echo "Kernel build failed: missing output files" >&2
 		exit 1
 	fi
@@ -143,7 +143,7 @@ build() {
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
 	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-dugnad-initrd.cpio.gz "build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 }
 
 driver_boot_args() {
@@ -158,7 +158,7 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -243,7 +243,7 @@ run() {
 	[ -n "$BENCH_EXTRA" ] && BENCH_EXTRA="$BENCH_EXTRA --noload"
 	[ -n "$BENCH_EXTRA" ] && MEASURE_QPS_FLAG="-Q 1000"
 
-	for system in "upcall" "baseline"; do
+	for system in "dugnad" "baseline"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns, net.core.somaxconn raised to match below
 		# -- memcached's listen() backlog has to absorb the whole cluster

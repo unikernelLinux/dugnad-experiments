@@ -1,12 +1,12 @@
 #!/bin/bash
 
 SCRIPT_DIR=$(readlink -f $(dirname $0))
-LINUX_SRC=${LINUX_SRC:-$HOME/upcalls/linux}
+LINUX_SRC=${LINUX_SRC:-$HOME/dugnad/linux}
 OUT=$(readlink -f ${1:-./build/driver})
 
 mkdir -p $OUT
 
-# Build kernel out-of-tree — reads ~/upcalls/linux but writes nothing back there
+# Build kernel out-of-tree — reads ~/dugnad/linux but writes nothing back there
 KERNEL_BUILD=$OUT/kernel-build
 mkdir -p $KERNEL_BUILD
 pushd $LINUX_SRC
@@ -26,18 +26,18 @@ popd
 # Stage files the docker container needs at /src (= $OUT)
 cp $SCRIPT_DIR/init          $OUT/
 cp $SCRIPT_DIR/buildinitrd.sh $OUT/
-cp $HOME/upcalls/initrd/set-passwd.sh $OUT/
+cp $HOME/dugnad/initrd/set-passwd.sh $OUT/
 
-# Build initramfs inside the kairos-base container (reuses existing Dockerfile).
+# Build initramfs inside the dugnad-base container (reuses existing Dockerfile).
 # Kept alive via `sleep infinity` (not a shell on an allocated tty) since
 # nothing ever attaches to the container's own console -- docker exec below
 # does all the work -- and -it requires a real controlling terminal, which
 # is unreliable when this script itself is run in the background.
-docker build $HOME/upcalls/initrd/kairos-base -t kairos-base:latest
+docker build $HOME/dugnad/initrd/dugnad-base -t dugnad-base:latest
 CONTAINER=$(docker run --rm --privileged \
     -v $OUT:/src \
     -v /lib/firmware:/src/firmware \
-    -d kairos-base:latest sleep infinity)
+    -d dugnad-base:latest sleep infinity)
 
 docker exec -w /src $CONTAINER ./set-passwd.sh
 docker exec -w /src $CONTAINER ./buildinitrd.sh driver-initrd

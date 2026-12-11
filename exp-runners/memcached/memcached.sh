@@ -66,7 +66,7 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # pileup under a many-threaded server (memcached, 20+ threads) taking a very
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
-# kairos issue -- none of the stuck CPUs were executing kairos code.
+# dugnad issue -- none of the stuck CPUs were executing dugnad code.
 # Receive ring entries per queue on the target (ethtool -G). The driver
 # default with 20 queues is 194, and the card then drops packets
 # (rx_brb_discard) from about 1.6M QPS. 4078 is the card's maximum.
@@ -89,17 +89,17 @@ build() {
 	# repo_state_hash rather than relying on $base's diff/status to see
 	# into it.
 	pushd $base
-	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
+	local vanilla_sha dugnad_sha kernel_key baseline_key dugnad_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
+	dugnad_sha=$(git -C memcached/memcached rev-parse dugnad)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
+	dugnad_key=$(cache_key "$kernel_key" "$dugnad_sha" dugnad)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
 	else
-		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -112,32 +112,32 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make kairos-initrd.cpio.gz
-		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
-		echo "build cache hit: kairos initrd"
+	if cache_get "$dugnad_key" memcached-dugnad-initrd.cpio.gz; then
+		echo "build cache hit: dugnad initrd"
 	else
-		rm -f memcached-kairos-initrd.cpio.gz
+		rm -f memcached-dugnad-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libkairos
+			--enable-libdugnad
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
-		git checkout upcalls
+		git checkout dugnad
 		autoreconf -i
 		rm -f memcached *.o
 		popd
 		popd
 		make init-clean
-		make kairos-initrd.cpio.gz
-		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
-		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-dugnad-initrd.cpio.gz
+		cache_put "$dugnad_key" memcached-dugnad-initrd.cpio.gz
 	fi
 	popd
 
@@ -190,8 +190,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
-		echo "Kairos kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-dugnad-initrd.cpio.gz ]; then
+		echo "Dugnad kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -203,7 +203,7 @@ build() {
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
 	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
-	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
+	cp $base/memcached-dugnad-initrd.cpio.gz "build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -225,11 +225,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="KAIROS BOOTED"
+	TARGET_BOOT_MARKER="DUGNAD BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -326,7 +326,7 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	for system in "kairos" "baseline" "kairos-evict" "baseline-evict"; do
+	for system in "dugnad" "baseline" "dugnad-evict" "baseline-evict"; do
 		# The -evict arms reuse the base system's initrd; only -m differs.
 		local base="${system%%-*}"
 		local initrd="$kernel_build_dir/memcached-${base}-initrd.cpio.gz"
@@ -422,8 +422,8 @@ run() {
 						fin=0
 						# Compare ascii vs binary wire protocol -- modern literature
 						# reports binary as significantly faster client/server-side;
-						# this is the kairos-relevant question of whether that gap
-						# changes under kairos vs baseline. Same loaded keyspace for
+						# this is the dugnad-relevant question of whether that gap
+						# changes under dugnad vs baseline. Same loaded keyspace for
 						# both, results kept separate via the ${protocol} filename
 						# component below.
 						for protocol in "ascii" "binary"; do

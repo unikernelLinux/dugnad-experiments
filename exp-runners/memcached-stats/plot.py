@@ -17,13 +17,13 @@ from plotstyle import style  # noqa: E402
 # muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
 
-# --- kairos_submit() syscall-time histogram (kairos only) ---
+# --- dugnad_submit() syscall-time histogram (dugnad only) ---
 #
 # Reads submit_ns-{protocol}-{iter}-{qps}.txt: a dump of
-# /sys/kernel/debug/kairos/submit_ns (log2(ns) buckets, "upper_ns count"),
+# /sys/kernel/debug/dugnad/submit_ns (log2(ns) buckets, "upper_ns count"),
 # reset by memcached.sh right before each level so every file is just that
 # level's own distribution, not cumulative since boot. No baseline
-# counterpart -- the debugfs node only exists under the kairos kernel.
+# counterpart -- the debugfs node only exists under the dugnad kernel.
 SUBMIT_NS_RE = re.compile(r'^submit_ns-([a-z]+)-(\d+)-(\d+)\.txt$')
 
 
@@ -121,8 +121,8 @@ for protocol in PROTOCOLS:
         ax.plot(df['qps'] / 1e6, df[col], marker=marker, color=color, label=lbl)
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS, target (in Millions)')
-    ax.set_ylabel('kairos_submit() time (µs, log)')
-    ax.set_title(f'kairos_submit() syscall time vs load ({protocol})')
+    ax.set_ylabel('dugnad_submit() time (µs, log)')
+    ax.set_title(f'dugnad_submit() syscall time vs load ({protocol})')
     ax.legend(fontsize='small')
 
     # Heatmap: normalized PMF (rows=QPS level, cols=log2(ns) bucket), same
@@ -138,7 +138,7 @@ for protocol in PROTOCOLS:
     ax.set_title(f'submit_ns PMF across load levels ({protocol})')
     fig.colorbar(im, ax=ax, label='fraction of calls')
 
-    fig.suptitle(f'kairos_submit() time histogram vs load — kairos only ({protocol})')
+    fig.suptitle(f'dugnad_submit() time histogram vs load — dugnad only ({protocol})')
     plt.tight_layout()
     outname = f'submit-ns-{protocol}.pdf'
     plt.savefig(outname)
@@ -151,13 +151,13 @@ for protocol in PROTOCOLS:
 
 
 # --- Per-manager pull-model counters + completion-dwell histogram
-# (kairos only) ---
+# (dugnad only) ---
 #
 # Reads managers-{protocol}-{iter}-{qps}.txt: one "=mgr <id>" section per
 # event_manager (e.g. per NUMA domain) debugfs file under
-# /sys/kernel/debug/kairos/managers/, each holding a per-cpu counters line
-# and that cpu's non-empty dwell_ns and sleep_ns buckets (kairos.c's
-# kairos_mgr_show). dwell is in-kernel completion latency (claim to
+# /sys/kernel/debug/dugnad/managers/, each holding a per-cpu counters line
+# and that cpu's non-empty dwell_ns and sleep_ns buckets (dugnad.c's
+# dugnad_mgr_show). dwell is in-kernel completion latency (claim to
 # delivery); sleep is how long a worker sat parked waiting for work --
 # both distinct from submit_ns's userspace syscall-entry time above, which
 # now excludes sleep (worker_sleep() subtracts parked time from the
@@ -282,7 +282,7 @@ for protocol in PROTOCOLS:
         ax.set_title(f'sleep PMF across load levels ({protocol})')
         fig.colorbar(im, ax=ax, label='fraction of parks')
 
-        fig.suptitle(f'worker parked-time histogram vs load — kairos only ({protocol})')
+        fig.suptitle(f'worker parked-time histogram vs load — dugnad only ({protocol})')
         plt.tight_layout()
         outname = f'sleep-ns-{protocol}.pdf'
         plt.savefig(outname)
@@ -349,7 +349,7 @@ for protocol in PROTOCOLS:
     ax.set_title(f'dwell PMF across load levels ({protocol})')
     fig.colorbar(im, ax=ax, label='fraction of completions')
 
-    fig.suptitle(f'completion dwell time histogram vs load — kairos only ({protocol})')
+    fig.suptitle(f'completion dwell time histogram vs load — dugnad only ({protocol})')
     plt.tight_layout()
     outname = f'dwell-ns-{protocol}.pdf'
     plt.savefig(outname)
@@ -366,7 +366,7 @@ for protocol in PROTOCOLS:
     ax.set_yscale('log')
     ax.set_xlabel('Requested QPS, target (in Millions)')
     ax.set_ylabel('count (log)')
-    ax.set_title(f'pull-model counters vs load — kairos only ({protocol})')
+    ax.set_title(f'pull-model counters vs load — dugnad only ({protocol})')
     ax.legend(fontsize='small', ncol=2)
     plt.tight_layout()
     outname = f'mgr-counters-{protocol}.pdf'

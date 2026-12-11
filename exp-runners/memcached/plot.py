@@ -7,13 +7,13 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'kairos', 'baseline-evict', 'kairos-evict']
+SYSTEMS = ['baseline', 'dugnad', 'baseline-evict', 'dugnad-evict']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
-# baseline/kairos comparison itself isn't visually muddled together with it.
+# baseline/dugnad comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange',
-          'baseline-evict': 'tab:purple', 'kairos-evict': 'tab:red'}
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange',
+          'baseline-evict': 'tab:purple', 'dugnad-evict': 'tab:red'}
 
 # Mirrors memcached.sh's own WARMUP_TIME -- samples before this cutoff (by
 # the .stats file's own timestamp column) are the open-loop queue settling
@@ -22,7 +22,7 @@ COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange',
 # without rerunning the experiment.
 WARMUP_TIME = 0
 
-# System names can contain '-' (kairos-evict); the protocol cannot.
+# System names can contain '-' (dugnad-evict); the protocol cannot.
 FILENAME_RE = re.compile(r'^mutilate-([a-z-]+)-([a-z]+)-(\d+)-(\d+)\.stats$')
 
 
@@ -87,7 +87,7 @@ def draw(series, protocol, outname, max_qps=None):
 
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
     ax_latency.set_ylabel('Read latency (µs)')
-    title = f'Latency vs. requested load — baseline vs kairos ({protocol})\n'
+    title = f'Latency vs. requested load — baseline vs dugnad ({protocol})\n'
     ax_latency.legend(fontsize='small')
     if max_qps is None:
         title += '(mean ±1 std dev across iterations, and p99)'

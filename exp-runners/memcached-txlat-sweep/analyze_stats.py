@@ -2,7 +2,7 @@
 """Distribution / tail / warmup analysis of mutilate --save latency dumps.
 
 Reproduces the analysis behind section 2.3 of the p99-bump investigation
-(~/upcalls/p99-bump-investigation.md): the steady-state (warmup-excluded)
+(~/dugnad/p99-bump-investigation.md): the steady-state (warmup-excluded)
 correction, per-request straggler rate, temporal clustering of stragglers,
 and tail percentiles -- from the raw mutilate `.stats` sample dumps.
 
@@ -101,7 +101,7 @@ def main():
         print()
 
     # Cross-system: fraction of each system's requests above BASELINE's p99
-    # (baseline is 1.00% by definition; upcall above it = the crossover).
+    # (baseline is 1.00% by definition; dugnad above it = the crossover).
     if 'baseline' in systems:
         print("# fraction of requests above baseline's p99 (baseline == 1.00% by definition)")
         for q in qpss:

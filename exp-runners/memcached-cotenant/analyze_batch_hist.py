@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse and analyze a libkairos KAIROS_BATCH_STATS CSV.
+"""Parse and analyze a libdugnad DUGNAD_BATCH_STATS CSV.
 
 CSV format (one row per worker per sampling interval, per-interval deltas):
     time_ms,worker,submits,h0,h1,...,h{batch_size}
@@ -155,7 +155,7 @@ def make_plots(df, hist_cols, window_ms, out_prefix):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('csv', help='KAIROS_BATCH_STATS CSV path')
+    ap.add_argument('csv', help='DUGNAD_BATCH_STATS CSV path')
     ap.add_argument('--window-ms', type=int, default=60000,
                      help='window size for the over-time breakdown (default 60000)')
     ap.add_argument('--per-worker', action='store_true',

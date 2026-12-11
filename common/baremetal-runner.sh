@@ -28,7 +28,7 @@ stop_yar() {
 
 boot() {
 	# Finds the MAC address for the requested node and sets up TFTP to boot
-	# the specified experiment. Waits for the node to have "KAIROS BOOTED" show
+	# the specified experiment. Waits for the node to have "DUGNAD BOOTED" show
 	# up in the console before returning.
 	if [[ -z $1 ]] ; then
 		echo "Missing node name as first parameter"
@@ -137,7 +137,7 @@ boot() {
 	# terminal never reaches it. -f keeps it in this script's group so it
 	# actually receives Ctrl-C instead of silently swallowing it.
 	if [ -z "${8}" ] ; then
-		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'KAIROS BOOTED'"
+		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q 'DUGNAD BOOTED'"
 		sleep 5
 	else
 		timeout -f -k 600 450 bash -c "( tail -F boot-$1.log & ) | grep -q \"${8}\""

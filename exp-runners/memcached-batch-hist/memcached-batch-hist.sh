@@ -2,11 +2,11 @@
 
 EXP_NAME="memcached-batch-hist"
 
-# Kairos-only: collects libkairos's own opt-in completion-batch-size
-# histogram (kairos.c's KAIROS_BATCH_STATS/_CTL/_INTERVAL_MS) across the
+# Dugnad-only: collects libdugnad's own opt-in completion-batch-size
+# histogram (dugnad.c's DUGNAD_BATCH_STATS/_CTL/_INTERVAL_MS) across the
 # same QPS sweep memcached.sh uses for single-app performance. Baseline
-# memcached isn't linked against libkairos, so there's nothing to collect
-# there -- this experiment only ever boots the kairos image.
+# memcached isn't linked against libdugnad, so there's nothing to collect
+# there -- this experiment only ever boots the dugnad image.
 
 # Mutilate workload parameters -- identical to memcached.sh's, so the batch
 # histogram is collected under the same workload this project already
@@ -46,9 +46,9 @@ build() {
 
 	rm -Rf $DRIVER_BUILD
 
-	# Build images. Builds both baseline and kairos (matching memcached.sh's
+	# Build images. Builds both baseline and dugnad (matching memcached.sh's
 	# build(), even though this experiment never boots baseline) rather than
-	# trimming the shared build sequence -- the kairos build phase doesn't
+	# trimming the shared build sequence -- the dugnad build phase doesn't
 	# rebuild vmlinuz itself, relying on the baseline phase having already
 	# done so; skipping that phase would need re-verifying that dependency.
 	# Cache keys cover everything that actually determines each output (see
@@ -56,17 +56,17 @@ build() {
 	# $base's own .gitignore, so it needs its own repo_state_hash rather
 	# than relying on $base's diff/status to see into it.
 	pushd $base
-	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
+	local vanilla_sha dugnad_sha kernel_key baseline_key dugnad_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
+	dugnad_sha=$(git -C memcached/memcached rev-parse dugnad)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
+	dugnad_key=$(cache_key "$kernel_key" "$dugnad_sha" dugnad)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
 	else
-		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -79,32 +79,32 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make kairos-initrd.cpio.gz
-		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
-		echo "build cache hit: kairos initrd"
+	if cache_get "$dugnad_key" memcached-dugnad-initrd.cpio.gz; then
+		echo "build cache hit: dugnad initrd"
 	else
-		rm -f memcached-kairos-initrd.cpio.gz
+		rm -f memcached-dugnad-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libkairos
+			--enable-libdugnad
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
-		git checkout upcalls
+		git checkout dugnad
 		autoreconf -i
 		rm -f memcached *.o
 		popd
 		popd
 		make init-clean
-		make kairos-initrd.cpio.gz
-		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
-		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-dugnad-initrd.cpio.gz
+		cache_put "$dugnad_key" memcached-dugnad-initrd.cpio.gz
 	fi
 	popd
 
@@ -151,8 +151,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
-		echo "Kairos kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-dugnad-initrd.cpio.gz ]; then
+		echo "Dugnad kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -163,7 +163,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
-	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
+	cp $base/memcached-dugnad-initrd.cpio.gz "build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -185,11 +185,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="KAIROS BOOTED"
+	TARGET_BOOT_MARKER="DUGNAD BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -233,7 +233,7 @@ run() {
 	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * AGENT_CONNS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
-	     "-> memcached -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast (kairos only)"
+	     "-> memcached -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast (dugnad only)"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
@@ -257,16 +257,16 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	local initrd="$kernel_build_dir/memcached-kairos-initrd.cpio.gz"
+	local initrd="$kernel_build_dir/memcached-dugnad-initrd.cpio.gz"
 	local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast,hashpower=19"
 
-	# Enables libkairos's own completion-batch-size histogram (kairos.c):
-	# KAIROS_BATCH_STATS spawns the background monitor and names a
-	# continuous CSV we don't otherwise use here; KAIROS_BATCH_CTL is the
+	# Enables libdugnad's own completion-batch-size histogram (dugnad.c):
+	# DUGNAD_BATCH_STATS spawns the background monitor and names a
+	# continuous CSV we don't otherwise use here; DUGNAD_BATCH_CTL is the
 	# control file this script writes reset/dump commands to, to bracket
 	# each QPS level (mirroring memcached-txlat-sweep.sh's own use of the
 	# same mechanism). 25ms interval matches that script's convention.
-	local mc_env="KAIROS_BATCH_STATS=/tmp/batch-cont.csv KAIROS_BATCH_CTL=/tmp/batchctl KAIROS_BATCH_INTERVAL_MS=25 "
+	local mc_env="DUGNAD_BATCH_STATS=/tmp/batch-cont.csv DUGNAD_BATCH_CTL=/tmp/batchctl DUGNAD_BATCH_INTERVAL_MS=25 "
 
 	for iter in $ITERS; do
 		local fin=1
@@ -314,13 +314,13 @@ run() {
 				if [ "$load_ret" -eq "0" ]; then
 					fin=0
 
-					# Per-manager event-placement counters (kairos.c):
-					# /sys/kernel/debug/kairos/managers/<id> is read-only (no
+					# Per-manager event-placement counters (dugnad.c):
+					# /sys/kernel/debug/dugnad/managers/<id> is read-only (no
 					# reset, unlike batchctl/submit_ns), so each level's own
 					# contribution is a delta against the previous cumulative
 					# snapshot -- "mgrstats-${iter}-0.txt" is that delta's
 					# zero point, taken here before any level has run. One
-					# manager per memcached process (confirmed via libkairos
+					# manager per memcached process (confirmed via libdugnad
 					# source), so the first (only) entry under managers/ is it.
 					#
 					# The manager doesn't exist immediately after --loadonly
@@ -331,14 +331,14 @@ run() {
 					# for it rather than assuming it's there already.
 					local mgr_id="" mgr_tries
 					for ((mgr_tries = 0; mgr_tries < 20; mgr_tries++)); do
-						mgr_id=$($target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; ls /sys/kernel/debug/kairos/managers/ 2>/dev/null | head -1")
+						mgr_id=$($target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; ls /sys/kernel/debug/dugnad/managers/ 2>/dev/null | head -1")
 						[ -n "$mgr_id" ] && break
 						sleep 0.5
 					done
 					if [ -z "$mgr_id" ]; then
-						echo "WARNING: no kairos manager appeared under /sys/kernel/debug/kairos/managers/ after 10s (iter=$iter) -- mgrstats will be empty this iter" >&2
+						echo "WARNING: no dugnad manager appeared under /sys/kernel/debug/dugnad/managers/ after 10s (iter=$iter) -- mgrstats will be empty this iter" >&2
 					fi
-					$target_ssh "cat /sys/kernel/debug/kairos/managers/$mgr_id" > "mgrstats-${iter}-0.txt"
+					$target_ssh "cat /sys/kernel/debug/dugnad/managers/$mgr_id" > "mgrstats-${iter}-0.txt"
 
 					for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
 						# Reset the batch histogram for this level (tag = qps
@@ -354,7 +354,7 @@ run() {
 						# before we move on / scp it back.
 						$target_ssh "echo dump /tmp/batchhist-${iter}-${qps}.txt > /tmp/batchctl; sleep 0.3"
 
-						$target_ssh "cat /sys/kernel/debug/kairos/managers/$mgr_id" > "mgrstats-${iter}-${qps}.txt"
+						$target_ssh "cat /sys/kernel/debug/dugnad/managers/$mgr_id" > "mgrstats-${iter}-${qps}.txt"
 
 						[ "$fin" -ne "0" ] && break
 					done

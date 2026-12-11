@@ -7,7 +7,7 @@ EXP_NAME="memcached-txlat-sweep"
 # both systems, captures the two in-kernel TX-path histograms exposed at
 # debugfs /sys/kernel/debug/tx_lat (create->xmit and xmit->ACK-free) to see
 # whether the send side of the tcp/driver stack tracks the bump. The histogram
-# lives in the shared kernel, so it works for baseline as well as upcall.
+# lives in the shared kernel, so it works for baseline as well as dugnad.
 #
 # Workload params match memcached.sh (same conditions the crossover was
 # observed under); -d 8 (closed-loop) is where the bump is most pronounced.
@@ -60,12 +60,12 @@ build() {
 	# needs its own repo_state_hash rather than relying on $base's
 	# diff/status to see into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha dugnad_sha kernel_key baseline_key dugnad_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	dugnad_sha=$(git -C memcached/memcached rev-parse dugnad)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	dugnad_key=$(cache_key "$kernel_key" "$dugnad_sha" dugnad)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
@@ -83,28 +83,28 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$dugnad_key" memcached-dugnad-initrd.cpio.gz; then
+		echo "build cache hit: dugnad initrd"
 	else
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libdugnad
 		pushd memcached/memcached
-		git checkout upcalls
+		git checkout dugnad
 		rm -f memcached *.o config.status
 		popd
 		make init-clean
 		make app-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make dugnad-initrd.cpio.gz
+		mv dugnad-initrd.cpio.gz memcached-dugnad-initrd.cpio.gz
+		cache_put "$dugnad_key" memcached-dugnad-initrd.cpio.gz
 	fi
 	popd
 
@@ -157,8 +157,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-dugnad-initrd.cpio.gz ]; then
+		echo "Dugnad kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -170,7 +170,7 @@ build() {
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
 	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-dugnad-initrd.cpio.gz "build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -192,7 +192,7 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-dugnad-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -291,7 +291,7 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	for system in "upcall" "baseline"; do
+	for system in "dugnad" "baseline"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns, net.core.somaxconn raised to match below
 		# -- memcached's listen() backlog has to absorb the whole cluster
@@ -319,13 +319,13 @@ run() {
 				exit 1
 			fi
 
-			# Start memcached on the target via PTY. For upcall, enable the
-			# libupcall batch/userspace-time histogram (UPCALL_BATCH_STATS
-			# spawns the monitor; UPCALL_BATCH_CTL lets us reset/dump it per
+			# Start memcached on the target via PTY. For dugnad, enable the
+			# libdugnad batch/userspace-time histogram (DUGNAD_BATCH_STATS
+			# spawns the monitor; DUGNAD_BATCH_CTL lets us reset/dump it per
 			# QPS level, mirroring the tx_lat debugfs flow). No-op on baseline
-			# (not linked against libupcall).
+			# (not linked against libdugnad).
 			local mc_env=""
-			[ "$system" == "upcall" ] && mc_env="UPCALL_BATCH_STATS=/tmp/batch-cont.csv UPCALL_BATCH_CTL=/tmp/batchctl UPCALL_BATCH_INTERVAL_MS=25 "
+			[ "$system" == "dugnad" ] && mc_env="DUGNAD_BATCH_STATS=/tmp/batch-cont.csv DUGNAD_BATCH_CTL=/tmp/batchctl DUGNAD_BATCH_INTERVAL_MS=25 "
 
 			# Queue and IRQ setup; must follow any change to the online CPUs.
 			_pty_send "$target_console" "$target_log" \
@@ -364,20 +364,20 @@ run() {
 					fin=0
 					for qps in "${QPS_LEVELS[@]}"; do
 						$target_ssh "echo 1 > $TX_LAT"	# enable + reset
-						# Reset the libupcall batch/utime histogram for this level
+						# Reset the libdugnad batch/utime histogram for this level
 						# (tag = qps so repeated resets differ, tripping the
-						# monitor's content-changed check). Upcall only.
-						[ "$system" == "upcall" ] && $target_ssh "echo reset $qps > /tmp/batchctl"
+						# monitor's content-changed check). Dugnad only.
+						[ "$system" == "dugnad" ] && $target_ssh "echo reset $qps > /tmp/batchctl"
 
 						$ssh "ulimit -n 65536; mutilate --binary -s $target_ip -D 32 -d 8 -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE --time=$BENCH_TIME -q $qps --save=/tmp/mutilate-${system}-${qps}.stats > /tmp/mutilate-${system}-${qps}.out 2>&1"
 						fin=$?
 
 						# Dump (its "on 1" line verifies it was enabled), then disable.
 						$target_ssh "cat $TX_LAT > /tmp/txlat-${system}-${qps}.txt; echo 0 > $TX_LAT"
-						# Snapshot the libupcall histogram for this level; sleep
+						# Snapshot the libdugnad histogram for this level; sleep
 						# past one monitor poll (25ms) so the file is written
-						# before we move on / scp it back. Upcall only.
-						[ "$system" == "upcall" ] && $target_ssh "echo dump /tmp/batchsnap-${system}-${qps}.txt > /tmp/batchctl; sleep 0.3"
+						# before we move on / scp it back. Dugnad only.
+						[ "$system" == "dugnad" ] && $target_ssh "echo dump /tmp/batchsnap-${system}-${qps}.txt > /tmp/batchctl; sleep 0.3"
 						[ "$fin" -ne "0" ] && break
 					done
 				else
@@ -411,9 +411,9 @@ run() {
 					fin=$?
 					[ "$fin" -ne "0" ] && break
 
-					# Per-level libupcall batch/utime snapshot (upcall only;
+					# Per-level libdugnad batch/utime snapshot (dugnad only;
 					# the file only exists on the target for that system).
-					if [ "$system" == "upcall" ]; then
+					if [ "$system" == "dugnad" ]; then
 						sshpass -p root scp \
 							-o StrictHostKeyChecking=no \
 							-o UserKnownHostsFile=/dev/null \

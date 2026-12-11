@@ -54,7 +54,7 @@ perf_stat_start() {
 # System-wide sibling of perf_stat_start (same nameref/background contract --
 # see perf_record_start's comment): counts $events across every CPU on the
 # target with `perf stat -a` instead of attributing to a single pid. Used by
-# the single-app perf experiments, where much of kairos's work runs in the
+# the single-app perf experiments, where much of dugnad's work runs in the
 # per-cpu kernel worker threads rather than the memcached process, so pid
 # scoping would count a different fraction of the real work than it does for
 # baseline. Stopped by perf_stop, same as the others.

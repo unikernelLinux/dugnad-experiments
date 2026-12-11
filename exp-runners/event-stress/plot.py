@@ -26,7 +26,7 @@ def load_data(arg):
 
 if __name__ == '__main__':
     sz = sys.argv[1]
-    systems = [ 'kairos', 'epoll', 'iouring' ]
+    systems = [ 'dugnad', 'epoll', 'iouring' ]
     clients = [ '1', '2', '3', '4', '8', '16', '32', '64', '128', '256' ]
     inputs = [ (sys, c, sz) for sys in systems for c in clients ]
 

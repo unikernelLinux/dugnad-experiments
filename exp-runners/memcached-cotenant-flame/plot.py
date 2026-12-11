@@ -5,15 +5,15 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'kairos']
+SYSTEMS = ['baseline', 'dugnad']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files per protocol), not overlaid, so a protocol-driven shift in
-# the baseline/kairos comparison itself isn't visually muddled together
+# the baseline/dugnad comparison itself isn't visually muddled together
 # with it.
 PROTOCOLS = ['ascii', 'binary']
 INSTANCES = ['a', 'b']
 CDF_POINTS = 2000
-COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange'}
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange'}
 
 
 def load_latencies(path):
@@ -22,7 +22,7 @@ def load_latencies(path):
                        dtype=np.float32).to_numpy().ravel()
 
 
-# One CDF plot per instance/protocol, baseline vs kairos overlaid --
+# One CDF plot per instance/protocol, baseline vs dugnad overlaid --
 # memcached-cotenant-flame is single-pass (no ITERS) at a steady, symmetric
 # max-demand load, unlike memcached-cotenant's oscillating/multi-iteration
 # version: one mutilate-{system}-{protocol}-{instance}.stats file per

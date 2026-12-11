@@ -8,16 +8,16 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
-SYSTEMS = ['baseline', 'kairos', 'baseline-evict', 'kairos-evict']
+SYSTEMS = ['baseline', 'dugnad', 'baseline-evict', 'dugnad-evict']
 # ascii vs binary wire protocol -- kept as fully separate tables/plots
 # (separate output files), not overlaid, so a protocol-driven shift in the
-# baseline/kairos comparison itself isn't visually muddled together with it.
+# baseline/dugnad comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange',
-          'baseline-evict': 'tab:purple', 'kairos-evict': 'tab:red'}
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange',
+          'baseline-evict': 'tab:purple', 'dugnad-evict': 'tab:red'}
 # Distinct marker shapes too, not just color -- readable in black and white.
-MARKERS = {'baseline': 'o', 'kairos': 's',
-           'baseline-evict': 'v', 'kairos-evict': 'D'}
+MARKERS = {'baseline': 'o', 'dugnad': 's',
+           'baseline-evict': 'v', 'dugnad-evict': 'D'}
 
 # Mirrors memcached-perf.sh's own LOAD_LEVEL_PCTS.
 LOAD_LEVEL_PCTS = [15, 30, 50, 65, 75, 90, 95, 100]
@@ -83,7 +83,7 @@ for protocol in PROTOCOLS:
         ax.set_xlabel('% of TARGET_QPS')
 
     axes[0].legend(fontsize='small')
-    fig.suptitle(f'perf stat counters vs. load level — baseline vs kairos ({protocol}, single app)')
+    fig.suptitle(f'perf stat counters vs. load level — baseline vs dugnad ({protocol}, single app)')
     plt.tight_layout()
     outname = f'perf-counters-{protocol}.pdf'
     plt.savefig(outname)
