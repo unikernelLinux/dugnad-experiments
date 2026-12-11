@@ -3,7 +3,7 @@
 if [[ -z $1 || -z $2 || -z $3 ]]; then
 	echo "Missing required argument"
 	echo "Usage:"
-	echo "    $0 exp-name target-node /path/to/upcall/source [num-drivers]"
+	echo "    $0 exp-name target-node /path/to/kairos/source [num-drivers]"
 	exit 1
 fi
 EXP=$1

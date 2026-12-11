@@ -6,7 +6,7 @@ build() {
 	pushd $1
 
 	rm -f vmlinuz
-	rm -f upcall-initrd.cpio.gz epoll-initrd.cpio.gz iouring-initrd.cpio.gz
+	rm -f kairos-initrd.cpio.gz epoll-initrd.cpio.gz iouring-initrd.cpio.gz
 	make min-clean
 
 	autoreconf -i
@@ -15,21 +15,21 @@ build() {
 	make app-clean
 	make -j`nproc` vmlinuz
 	make -j`nproc` initrd/perf
-	make upcall-initrd.cpio.gz
-	mv upcall-initrd.cpio.gz epoll-initrd.cpio.gz
+	make kairos-initrd.cpio.gz
+	mv kairos-initrd.cpio.gz epoll-initrd.cpio.gz
 
 	./configure --with-program=event-tester --with-event-system=iouring
 	make init-clean
 	make app-clean
 	make -j`nproc` initrd/perf
-	make upcall-initrd.cpio.gz
-	mv upcall-initrd.cpio.gz iouring-initrd.cpio.gz
+	make kairos-initrd.cpio.gz
+	mv kairos-initrd.cpio.gz iouring-initrd.cpio.gz
 
-	./configure --with-program=event-tester --enable-libupcall --with-event-system=upcall
+	./configure --with-program=event-tester --enable-libkairos --with-event-system=kairos
 	make init-clean
 	make app-clean
 	make -j`nproc` initrd/perf
-	make upcall-initrd.cpio.gz
+	make kairos-initrd.cpio.gz
 
 	popd
 
@@ -52,7 +52,7 @@ run() {
 	tsc_khz=$(bc <<< "$tsc_mhz * 1000" | cut -f1 -d '.')
 	wait_list=""
 
-	for system in "epoll" "iouring" "upcall"
+	for system in "epoll" "iouring" "kairos"
 	do
 		for size in "32" "1024" "2048" "4096" "32768"
 		do

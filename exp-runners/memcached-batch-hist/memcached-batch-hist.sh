@@ -2,11 +2,11 @@
 
 EXP_NAME="memcached-batch-hist"
 
-# Upcall-only: collects libupcall's own opt-in completion-batch-size
-# histogram (upcall.c's UPCALL_BATCH_STATS/_CTL/_INTERVAL_MS) across the
+# Kairos-only: collects libkairos's own opt-in completion-batch-size
+# histogram (kairos.c's KAIROS_BATCH_STATS/_CTL/_INTERVAL_MS) across the
 # same QPS sweep memcached.sh uses for single-app performance. Baseline
-# memcached isn't linked against libupcall, so there's nothing to collect
-# there -- this experiment only ever boots the upcall image.
+# memcached isn't linked against libkairos, so there's nothing to collect
+# there -- this experiment only ever boots the kairos image.
 
 # Mutilate workload parameters -- identical to memcached.sh's, so the batch
 # histogram is collected under the same workload this project already
@@ -46,9 +46,9 @@ build() {
 
 	rm -Rf $DRIVER_BUILD
 
-	# Build images. Builds both baseline and upcall (matching memcached.sh's
+	# Build images. Builds both baseline and kairos (matching memcached.sh's
 	# build(), even though this experiment never boots baseline) rather than
-	# trimming the shared build sequence -- the upcall build phase doesn't
+	# trimming the shared build sequence -- the kairos build phase doesn't
 	# rebuild vmlinuz itself, relying on the baseline phase having already
 	# done so; skipping that phase would need re-verifying that dependency.
 	# Cache keys cover everything that actually determines each output (see
@@ -56,17 +56,17 @@ build() {
 	# $base's own .gitignore, so it needs its own repo_state_hash rather
 	# than relying on $base's diff/status to see into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -79,20 +79,20 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
+		echo "build cache hit: kairos initrd"
 	else
-		rm -f memcached-upcall-initrd.cpio.gz
+		rm -f memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
@@ -102,9 +102,9 @@ build() {
 		popd
 		popd
 		make init-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
 	fi
 	popd
 
@@ -151,8 +151,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -163,7 +163,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -185,11 +185,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="UPCALL BOOTED"
+	TARGET_BOOT_MARKER="KAIROS BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -233,7 +233,7 @@ run() {
 	local mc_conns=$(( (DRIVER_CONNS + TOTAL_AGENT_THREADS * AGENT_CONNS + 3 * server_threads) * 2 ))
 
 	echo "Target $node_target: ${server_threads} CPUs, ${node_mem_mb} MB RAM" \
-	     "-> memcached -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast (upcall only)"
+	     "-> memcached -m ${server_mem} -c ${mc_conns} -o no_maxconns_fast (kairos only)"
 
 	mkdir -p experiments/$EXP_NAME
 	pushd experiments/$EXP_NAME
@@ -257,16 +257,16 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	local initrd="$kernel_build_dir/memcached-upcall-initrd.cpio.gz"
+	local initrd="$kernel_build_dir/memcached-kairos-initrd.cpio.gz"
 	local mc_args="-u root -m ${server_mem} -c ${mc_conns} -b ${mc_conns} -o no_maxconns_fast,hashpower=19"
 
-	# Enables libupcall's own completion-batch-size histogram (upcall.c):
-	# UPCALL_BATCH_STATS spawns the background monitor and names a
-	# continuous CSV we don't otherwise use here; UPCALL_BATCH_CTL is the
+	# Enables libkairos's own completion-batch-size histogram (kairos.c):
+	# KAIROS_BATCH_STATS spawns the background monitor and names a
+	# continuous CSV we don't otherwise use here; KAIROS_BATCH_CTL is the
 	# control file this script writes reset/dump commands to, to bracket
 	# each QPS level (mirroring memcached-txlat-sweep.sh's own use of the
 	# same mechanism). 25ms interval matches that script's convention.
-	local mc_env="UPCALL_BATCH_STATS=/tmp/batch-cont.csv UPCALL_BATCH_CTL=/tmp/batchctl UPCALL_BATCH_INTERVAL_MS=25 "
+	local mc_env="KAIROS_BATCH_STATS=/tmp/batch-cont.csv KAIROS_BATCH_CTL=/tmp/batchctl KAIROS_BATCH_INTERVAL_MS=25 "
 
 	for iter in $ITERS; do
 		local fin=1
@@ -314,13 +314,13 @@ run() {
 				if [ "$load_ret" -eq "0" ]; then
 					fin=0
 
-					# Per-manager event-placement counters (upcall.c):
-					# /sys/kernel/debug/upcall/managers/<id> is read-only (no
+					# Per-manager event-placement counters (kairos.c):
+					# /sys/kernel/debug/kairos/managers/<id> is read-only (no
 					# reset, unlike batchctl/submit_ns), so each level's own
 					# contribution is a delta against the previous cumulative
 					# snapshot -- "mgrstats-${iter}-0.txt" is that delta's
 					# zero point, taken here before any level has run. One
-					# manager per memcached process (confirmed via libupcall
+					# manager per memcached process (confirmed via libkairos
 					# source), so the first (only) entry under managers/ is it.
 					#
 					# The manager doesn't exist immediately after --loadonly
@@ -331,14 +331,14 @@ run() {
 					# for it rather than assuming it's there already.
 					local mgr_id="" mgr_tries
 					for ((mgr_tries = 0; mgr_tries < 20; mgr_tries++)); do
-						mgr_id=$($target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; ls /sys/kernel/debug/upcall/managers/ 2>/dev/null | head -1")
+						mgr_id=$($target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; ls /sys/kernel/debug/kairos/managers/ 2>/dev/null | head -1")
 						[ -n "$mgr_id" ] && break
 						sleep 0.5
 					done
 					if [ -z "$mgr_id" ]; then
-						echo "WARNING: no upcall manager appeared under /sys/kernel/debug/upcall/managers/ after 10s (iter=$iter) -- mgrstats will be empty this iter" >&2
+						echo "WARNING: no kairos manager appeared under /sys/kernel/debug/kairos/managers/ after 10s (iter=$iter) -- mgrstats will be empty this iter" >&2
 					fi
-					$target_ssh "cat /sys/kernel/debug/upcall/managers/$mgr_id" > "mgrstats-${iter}-0.txt"
+					$target_ssh "cat /sys/kernel/debug/kairos/managers/$mgr_id" > "mgrstats-${iter}-0.txt"
 
 					for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
 						# Reset the batch histogram for this level (tag = qps
@@ -354,7 +354,7 @@ run() {
 						# before we move on / scp it back.
 						$target_ssh "echo dump /tmp/batchhist-${iter}-${qps}.txt > /tmp/batchctl; sleep 0.3"
 
-						$target_ssh "cat /sys/kernel/debug/upcall/managers/$mgr_id" > "mgrstats-${iter}-${qps}.txt"
+						$target_ssh "cat /sys/kernel/debug/kairos/managers/$mgr_id" > "mgrstats-${iter}-${qps}.txt"
 
 						[ "$fin" -ne "0" ] && break
 					done

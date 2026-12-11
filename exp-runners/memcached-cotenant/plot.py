@@ -5,10 +5,10 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline-static', 'baseline-shared', 'baseline-cgroup', 'upcall']
+SYSTEMS = ['baseline-static', 'baseline-shared', 'baseline-cgroup', 'kairos']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files per protocol), not overlaid, so a protocol-driven shift in
-# the baseline/upcall comparison itself isn't visually muddled together
+# the baseline/kairos comparison itself isn't visually muddled together
 # with it.
 PROTOCOLS = ['ascii', 'binary']
 ITERS = [1, 2, 3]
@@ -62,7 +62,7 @@ COLORS = {
     'baseline-static': 'tab:blue',
     'baseline-shared': 'tab:green',
     'baseline-cgroup': 'tab:purple',
-    'upcall': 'tab:orange',
+    'kairos': 'tab:orange',
 }
 INSTANCE_COLORS = {'a': 'tab:blue', 'b': 'tab:orange'}
 
@@ -218,7 +218,7 @@ def load_core_samples(it, protocol):
     # core-{it}-{protocol}.stats: "T <t>" header, then per-CPU lines from
     # core-sample.sh: "cpu N: free|mgr M[ (flag)]" (ownership) and
     # "softirq N: S" (cumulative /proc/stat softirq jiffies for that CPU at
-    # the same snapshot) -- merged into one row per (t, cpu). Upcall-only.
+    # the same snapshot) -- merged into one row per (t, cpu). Kairos-only.
     path = f'core-{it}-{protocol}.stats'
     if not os.path.exists(path):
         return None
@@ -264,8 +264,8 @@ def bucket_softirq_cores(system, protocol):
     # /proc/pid/stat utime+stime never counts softirq work) -- comparing the
     # two checks whether "owns N cores but only shows M cores' worth of its
     # own CPU time" is explained by softirq load on the cores it owns,
-    # rather than by memcached/upcall failing to actually use them.
-    if system != 'upcall':
+    # rather than by memcached/kairos failing to actually use them.
+    if system != 'kairos':
         return None, None
     a_rates, b_rates = [], []
     for it in ITERS:
@@ -328,7 +328,7 @@ for protocol in PROTOCOLS:
             print(f'wrote {outname}')
 
     # --- Latency over time, one plot per instance, all 4 systems overlaid.
-    # This is the plot that actually shows whether upcall tracks the
+    # This is the plot that actually shows whether kairos tracks the
     # oscillating, anti-phase load better than a fixed CPU split -- the CDF
     # above pools the whole run together and hides exactly this. ---
     for instance in INSTANCES:
@@ -366,7 +366,7 @@ for protocol in PROTOCOLS:
     # overlaid, with the requested-QPS schedule drawn as a reference curve on a
     # secondary axis (identical across systems by construction -- drawn once,
     # not per system). This is the plot that most directly speaks to the
-    # redistribution hypothesis: if upcall can shift capacity between the two
+    # redistribution hypothesis: if kairos can shift capacity between the two
     # instances faster/more dynamically than a static or cgroup split, its
     # achieved-QPS curve should track the requested-QPS schedule more tightly
     # (less lag, less clipping at the peaks/troughs) than the baselines' do. ---
@@ -470,11 +470,11 @@ for protocol in PROTOCOLS:
         if cpu_b is not None:
             ax_cpu.plot(cpu_b.index, cpu_b.values, color=INSTANCE_COLORS['b'], label='instance b')
 
-        # +softirq overlay (upcall only, dashed): memcached's own CPU time
+        # +softirq overlay (kairos only, dashed): memcached's own CPU time
         # (solid lines above) never includes softirq (NIC RX/TX processing) --
         # this adds it back in, per instance, attributed by whichever manager
         # owned each core at each core-sample.sh snapshot. Compares against
-        # core-ownership-upcall.pdf's cores-owned count: if "process + softirq"
+        # core-ownership-kairos.pdf's cores-owned count: if "process + softirq"
         # tracks ownership much better than "process" alone did, the gap
         # between owned and used cores is softirq load, not wasted allocation.
         softirq_a, softirq_b = bucket_softirq_cores(system, protocol)
@@ -502,7 +502,7 @@ for protocol in PROTOCOLS:
     # phase-offset relationship actually materialized (A's and B's curves
     # should move together for half of each ramp and apart for the other half,
     # per the quarter-period offset in memcached-cotenant.sh) independent of
-    # the baseline/upcall comparison above. ---
+    # the baseline/kairos comparison above. ---
     for system in SYSTEMS:
         fig, ax = plt.subplots()
         any_data = False
@@ -531,8 +531,8 @@ for protocol in PROTOCOLS:
             plt.close(fig)
             print(f'wrote {outname}')
 
-    # --- Core ownership over time (upcall only): cores currently owned by each
-    # instance's upcall manager, vs free. Manager ids reset on target reboot and
+    # --- Core ownership over time (kairos only): cores currently owned by each
+    # instance's kairos manager, vs free. Manager ids reset on target reboot and
     # A always launches before B, so the lower id each iteration = instance a. ---
     core_frames = []
     for it in ITERS:
@@ -557,10 +557,10 @@ for protocol in PROTOCOLS:
         ax.plot(combined.index, combined['free'], color='0.5', linestyle='--', label='free')
         ax.set_xlabel('Time since iteration start (s)')
         ax.set_ylabel('cores owned')
-        ax.set_title(f'upcall — core ownership over time ({protocol})')
+        ax.set_title(f'kairos — core ownership over time ({protocol})')
         ax.legend(fontsize='small')
         plt.tight_layout()
-        outname = f'core-ownership-upcall-{protocol}.pdf'
+        outname = f'core-ownership-kairos-{protocol}.pdf'
         plt.savefig(outname)
         plt.close(fig)
         print(f'wrote {outname}')

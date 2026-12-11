@@ -2,7 +2,7 @@
 #
 # Steal hold-down sweep. Per swept window value <hold> (ns):
 #   core-<hold>.stats            core-sample.sh ownership snapshots (thrash)
-#   mutilate-upcall-<hold>-{a,b}.out   throughput + p99 per instance
+#   mutilate-kairos-<hold>-{a,b}.out   throughput + p99 per instance
 #   steal-age-<hold>.txt         age-at-steal histogram + committed/deferred,
 #                                first line echoes the steal_hold_ns in effect
 #
@@ -125,8 +125,8 @@ for protocol in PROTOCOLS:
 
     rows, ages = [], {}
     for h in holds:
-        qa, pa = load_mutilate(f'mutilate-upcall-{h}-{protocol}-a.out')
-        qb, pb = load_mutilate(f'mutilate-upcall-{h}-{protocol}-b.out')
+        qa, pa = load_mutilate(f'mutilate-kairos-{h}-{protocol}-a.out')
+        qb, pb = load_mutilate(f'mutilate-kairos-{h}-{protocol}-b.out')
         sa = load_stealage(h, protocol)
         ages[h] = sa['buckets']
         rows.append({

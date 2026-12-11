@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['upcall']
+SYSTEMS = ['kairos']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
-# baseline/upcall comparison itself isn't visually muddled together with it.
+# baseline/kairos comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange'}
 
 # Mirrors memcached.sh's own WARMUP_TIME -- samples before this cutoff (by
 # the .stats file's own timestamp column) are the open-loop queue settling
@@ -107,7 +107,7 @@ for protocol in PROTOCOLS:
 
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
     ax_latency.set_ylabel('Read latency (µs)')
-    ax_latency.set_title(f'Latency vs. requested load — baseline vs upcall ({protocol})\n'
+    ax_latency.set_title(f'Latency vs. requested load — baseline vs kairos ({protocol})\n'
                           '(mean ±1 std dev across iterations, and p99)')
     ax_latency.legend(fontsize='small')
     ax_latency.set_ybound(lower=0, upper=2000)

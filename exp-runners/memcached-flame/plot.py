@@ -5,14 +5,14 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall', 'baseline-evict', 'upcall-evict']
+SYSTEMS = ['baseline', 'kairos', 'baseline-evict', 'kairos-evict']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
-# baseline/upcall comparison itself isn't visually muddled together with it.
+# baseline/kairos comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
 CDF_POINTS = 2000
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange',
-          'baseline-evict': 'tab:purple', 'upcall-evict': 'tab:red'}
+COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange',
+          'baseline-evict': 'tab:purple', 'kairos-evict': 'tab:red'}
 
 # Mirrors memcached-flame.sh's own LOAD_LEVEL_PCTS/WARMUP_TIME.
 LOAD_LEVEL_PCTS = [25, 50, 75, 90, 95, 100]
@@ -68,7 +68,7 @@ for protocol in PROTOCOLS:
 
         ax.set_xlabel('Read latency (µs)')
         ax.set_ylabel('Cumulative probability')
-        ax.set_title(f'Latency CDF — baseline vs upcall ({protocol}, {pct}% load)')
+        ax.set_title(f'Latency CDF — baseline vs kairos ({protocol}, {pct}% load)')
         ax.legend()
         plt.tight_layout()
         outname = f'cdf-comparison-{protocol}-p{pct}.pdf'

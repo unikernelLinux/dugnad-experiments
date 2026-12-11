@@ -2,9 +2,9 @@
 
 EXP_NAME="memcached-cotenant"
 
-# Demonstrates the upcall mechanism's scaling story: two memcached instances
-# co-resident on one target, compared across 3 non-upcall CPU-allocation
-# baselines and the upcall build (which needs no manual CPU config at all).
+# Demonstrates the kairos mechanism's scaling story: two memcached instances
+# co-resident on one target, compared across 3 non-kairos CPU-allocation
+# baselines and the kairos build (which needs no manual CPU config at all).
 #
 #   baseline-static  - taskset, half the physical cores pinned to each instance
 #   baseline-shared  - no config, both instances see every core, CFS decides
@@ -14,23 +14,23 @@ EXP_NAME="memcached-cotenant"
 #                      above that from its own banked unused quota (not
 #                      idle-core borrowing -- cpu.max is still a hard
 #                      ceiling otherwise)
-#   upcall           - no CPU config at all; the mechanism's own job
+#   kairos           - no CPU config at all; the mechanism's own job
 #
-# The first three all boot the same baseline image; only "upcall" boots the
-# upcall image, so the image dimension (baseline/upcall) and the CPU-mode
+# The first three all boot the same baseline image; only "kairos" boots the
+# kairos image, so the image dimension (baseline/kairos) and the CPU-mode
 # dimension (static/shared/cgroup/none) are independent.
-SYSTEMS=("upcall" "baseline-static" "baseline-shared" "baseline-cgroup")
+SYSTEMS=("kairos" "baseline-static" "baseline-shared" "baseline-cgroup")
 declare -A SYSTEM_IMAGE=(
 	["baseline-static"]="baseline"
 	["baseline-shared"]="baseline"
 	["baseline-cgroup"]="baseline"
-	["upcall"]="upcall"
+	["kairos"]="kairos"
 )
 declare -A SYSTEM_CPU_MODE=(
 	["baseline-static"]="static"
 	["baseline-shared"]="shared"
 	["baseline-cgroup"]="cgroup"
-	["upcall"]="none"
+	["kairos"]="none"
 )
 
 KEYSPACE=500000
@@ -76,7 +76,7 @@ TARGET_QPS=600000
 # -A(t) exactly, verified numerically) -- so A's peak lines up with B's
 # trough and vice versa, deliberately maximizing the moments where one
 # instance is starving for cores while the other is idle-ish: that's the
-# scenario that most directly tests whether upcall will actually hand a
+# scenario that most directly tests whether kairos will actually hand a
 # majority of cores to whichever instance needs it, which a quarter-period
 # offset (used previously) diluted by having both instances at similar
 # demand much of the time. oscillate() recenters the wave on baseline
@@ -149,8 +149,8 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # high packet rate -- confirmed via soft-lockup traces (multiple CPUs stuck
 # across task_numa_work/change_protection, the TLB-shootdown IPI wait, and
 # unrelated socket-wait-queue/TCP paths that got caught behind it) on a real
-# hung run, 2026-08-28. Not an upcall issue -- none of the stuck CPUs were
-# executing upcall code. Disabling it removes the trigger entirely.
+# hung run, 2026-08-28. Not an kairos issue -- none of the stuck CPUs were
+# executing kairos code. Disabling it removes the trigger entirely.
 TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
@@ -165,17 +165,17 @@ build() {
 	# repo_state_hash rather than relying on $base's diff/status to see
 	# into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -188,20 +188,20 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
+		echo "build cache hit: kairos initrd"
 	else
-		rm -f memcached-upcall-initrd.cpio.gz
+		rm -f memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
@@ -211,9 +211,9 @@ build() {
 		popd
 		popd
 		make init-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
 	fi
 	popd
 
@@ -266,8 +266,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -279,7 +279,7 @@ build() {
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
 	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -694,7 +694,7 @@ run() {
 					# a reboot.
 					sshpass -p root scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 						"$cpu_sample_script" "root@${target_ip}:/tmp/cpu-sample.sh"
-					if [ "$system" == "upcall" ]; then
+					if [ "$system" == "kairos" ]; then
 						sshpass -p root scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 							"$core_sample_script" "root@${target_ip}:/tmp/core-sample.sh"
 					fi
@@ -726,8 +726,8 @@ run() {
 						fin=0
 						# Compare ascii vs binary wire protocol -- modern
 						# literature reports binary as significantly faster
-						# client/server-side; this is the upcall-relevant
-						# question of whether that gap changes under upcall
+						# client/server-side; this is the kairos-relevant
+						# question of whether that gap changes under kairos
 						# vs baseline. Results kept separate via the
 						# ${protocol} filename component below.
 						for protocol in "ascii" "binary"; do
@@ -761,10 +761,10 @@ run() {
 							# only). See cpu-sample.sh.
 							$target_ssh "nohup bash /tmp/cpu-sample.sh $pid_a $pid_b $MC_PORT_A $MC_PORT_B $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/cpu-${system}-${iter}-${protocol}.stats 2>&1 &"
 
-							# Per-core upcall manager ownership over time -- only
-							# meaningful under upcall. mgr ids reset on reboot and
+							# Per-core kairos manager ownership over time -- only
+							# meaningful under kairos. mgr ids reset on reboot and
 							# A launches before B, so lower id = A (see core-sample.sh).
-							if [ "$system" == "upcall" ]; then
+							if [ "$system" == "kairos" ]; then
 								$target_ssh "mount -t debugfs none /sys/kernel/debug 2>/dev/null; nohup bash /tmp/core-sample.sh $CPU_SAMPLE_INTERVAL < /dev/null > /tmp/core-${iter}-${protocol}.stats 2>&1 &"
 							fi
 
@@ -780,7 +780,7 @@ run() {
 							kill "$osc_pid" 2>/dev/null
 							wait "$osc_pid" 2>/dev/null
 							$target_ssh "pkill -f cpu-${system}-${iter}-${protocol}.stats" 2>/dev/null
-							if [ "$system" == "upcall" ]; then
+							if [ "$system" == "kairos" ]; then
 								$target_ssh "pkill -f core-${iter}-${protocol}.stats" 2>/dev/null
 							fi
 
@@ -824,7 +824,7 @@ run() {
 							"cpu-${system}-${iter}-${protocol}.stats"
 						fin=$?
 					fi
-					if [ "$fin" -eq "0" ] && [ "$system" == "upcall" ]; then
+					if [ "$fin" -eq "0" ] && [ "$system" == "kairos" ]; then
 						sshpass -p root scp \
 							-o StrictHostKeyChecking=no \
 							-o UserKnownHostsFile=/dev/null \

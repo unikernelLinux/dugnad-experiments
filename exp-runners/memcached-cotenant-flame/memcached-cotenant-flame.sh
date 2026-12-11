@@ -4,7 +4,7 @@ EXP_NAME="memcached-cotenant-flame"
 
 # Per-instance flamegraph analog of memcached-flame, for the two-co-resident-
 # instance cotenant scenario: two memcached instances share one target,
-# compared baseline vs upcall, at a steady, symmetric max-demand load (no
+# compared baseline vs kairos, at a steady, symmetric max-demand load (no
 # oscillation -- see memcached-cotenant.sh for the time-varying-load
 # version). "Saturated" here means both instances driven at a fixed high
 # target QPS throughout, not a live-adjusted shape.
@@ -12,13 +12,13 @@ EXP_NAME="memcached-cotenant-flame"
 # "baseline" here means memcached-cotenant.sh's baseline-cgroup mode --
 # unpinned, but each instance capped via cgroup v2 cpu.max to half the
 # machine's aggregate CPU-time budget -- the best-performing of that
-# script's three non-upcall CPU-allocation baselines (static/shared/
+# script's three non-kairos CPU-allocation baselines (static/shared/
 # cgroup), per the user, 2026-09-01. An unpartitioned "shared" baseline
 # (both instances given every core, no cgroup, just left to fight over
-# CPU time via CFS) isn't a real comparison against upcall's actual job
+# CPU time via CFS) isn't a real comparison against kairos's actual job
 # (redistributing CPU between the two instances) -- it has no
 # partitioning to redistribute away from.
-SYSTEMS=("baseline" "upcall")
+SYSTEMS=("baseline" "kairos")
 
 KEYSPACE=500000
 UPDATE_FRAC=0.2
@@ -74,7 +74,7 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # pileup under a many-threaded server (memcached, 20+ threads) taking a very
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
-# upcall issue -- none of the stuck CPUs were executing upcall code.
+# kairos issue -- none of the stuck CPUs were executing kairos code.
 TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
@@ -91,22 +91,22 @@ build() {
 	# repo_state_hash rather than relying on $base's diff/status to see
 	# into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	mkdir -p "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin" \
-		"$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin"
+		"$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin"
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz \
 		&& cache_get "${kernel_key}-vmlinux" linux/vmlinux \
 		&& cache_get "${baseline_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"; then
 		echo "build cache hit: kernel + baseline initrd + vmlinux + symfs"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -119,8 +119,8 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
@@ -128,15 +128,15 @@ build() {
 		cache_put "${baseline_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz \
-		&& cache_get "${upcall_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"; then
-		echo "build cache hit: upcall initrd + symfs"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz \
+		&& cache_get "${kairos_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"; then
+		echo "build cache hit: kairos initrd + symfs"
 	else
-		rm -f memcached-upcall-initrd.cpio.gz
+		rm -f memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
@@ -146,11 +146,11 @@ build() {
 		popd
 		popd
 		make init-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
-		cache_put "${upcall_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
+		cache_put "${kairos_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"
 	fi
 	popd
 
@@ -203,8 +203,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -215,7 +215,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	cp $base/vmlinuz build/$EXP_NAME/vmlinuz
 	cp $base/memcached-baseline-initrd.cpio.gz build/$EXP_NAME/memcached-baseline-initrd.cpio.gz
-	cp $base/memcached-upcall-initrd.cpio.gz build/$EXP_NAME/memcached-upcall-initrd.cpio.gz
+	cp $base/memcached-kairos-initrd.cpio.gz build/$EXP_NAME/memcached-kairos-initrd.cpio.gz
 
 	# Stash the vmlinux so plot() can resolve kernel symbols when running perf script.
 	cp $base/linux/vmlinux build/$EXP_NAME/vmlinux
@@ -365,7 +365,7 @@ run() {
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# baseline runs at half_physical threads (matching
 		# memcached-cotenant.sh's baseline-cgroup mode, which pairs a
-		# reduced worker-thread count with the cgroup quota below); upcall
+		# reduced worker-thread count with the cgroup quota below); kairos
 		# needs no CPU config at all, so it keeps the full thread count.
 		local mc_threads=$server_threads
 		[ "$system" == "baseline" ] && mc_threads=$half_physical
@@ -463,8 +463,8 @@ run() {
 					fin=0
 					# Compare ascii vs binary wire protocol -- modern
 					# literature reports binary as significantly faster
-					# client/server-side; this is the upcall-relevant
-					# question of whether that gap changes under upcall vs
+					# client/server-side; this is the kairos-relevant
+					# question of whether that gap changes under kairos vs
 					# baseline. Results (and flamegraphs) kept separate via
 					# the ${protocol} filename component below.
 					for protocol in "ascii" "binary"; do

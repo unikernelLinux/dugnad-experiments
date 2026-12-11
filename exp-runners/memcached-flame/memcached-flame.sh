@@ -49,7 +49,7 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # pileup under a many-threaded server (memcached, 20+ threads) taking a very
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
-# upcall issue -- none of the stuck CPUs were executing upcall code.
+# kairos issue -- none of the stuck CPUs were executing kairos code.
 # Receive ring entries per queue on the target (ethtool -G). The driver
 # default with 20 queues is 194, and the card then drops packets
 # (rx_brb_discard) from about 1.6M QPS. 4078 is the card's maximum.
@@ -70,15 +70,15 @@ build() {
 	# needs its own repo_state_hash rather than relying on $base's
 	# diff/status to see into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	mkdir -p "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin" \
-		"$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin"
+		"$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin"
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz \
 		&& cache_get "${baseline_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"; then
@@ -97,33 +97,33 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 		cache_put "${baseline_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-baseline/usr/bin/memcached"
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz \
-		&& cache_get "${upcall_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"; then
-		echo "build cache hit: upcall initrd + symfs"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz \
+		&& cache_get "${kairos_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"; then
+		echo "build cache hit: kairos initrd + symfs"
 	else
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached/memcached
 		git checkout upcalls
 		rm -f memcached *.o config.status
 		popd
 		make init-clean
 		make app-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
-		cache_put "${upcall_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-upcall/usr/bin/memcached"
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cp initrd/app/memcached "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
+		cache_put "${kairos_key}-symfs" "$exp_root/build/$EXP_NAME/symfs-kairos/usr/bin/memcached"
 	fi
 	popd
 
@@ -176,8 +176,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -188,7 +188,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	cp $base/vmlinuz build/$EXP_NAME/vmlinuz
 	cp $base/memcached-baseline-initrd.cpio.gz build/$EXP_NAME/memcached-baseline-initrd.cpio.gz
-	cp $base/memcached-upcall-initrd.cpio.gz build/$EXP_NAME/memcached-upcall-initrd.cpio.gz
+	cp $base/memcached-kairos-initrd.cpio.gz build/$EXP_NAME/memcached-kairos-initrd.cpio.gz
 
 	# Stash the vmlinux so plot() can resolve kernel symbols when running perf script.
 	cp $base/linux/vmlinux build/$EXP_NAME/vmlinux
@@ -213,7 +213,7 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
@@ -321,7 +321,7 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	for system in "upcall" "baseline" "upcall-evict" "baseline-evict"; do
+	for system in "kairos" "baseline" "kairos-evict" "baseline-evict"; do
 		# The -evict arms reuse the base system's initrd; only -m differs.
 		local base="${system%%-*}"
 		local initrd="$kernel_build_dir/memcached-${base}-initrd.cpio.gz"
@@ -390,8 +390,8 @@ run() {
 					fin=0
 					# Compare ascii vs binary wire protocol -- modern literature
 					# reports binary as significantly faster client/server-side;
-					# this is the upcall-relevant question of whether that gap
-					# changes under upcall vs baseline. Same loaded keyspace for
+					# this is the kairos-relevant question of whether that gap
+					# changes under kairos vs baseline. Same loaded keyspace for
 					# both (ascii/binary are just wire encodings of the same
 					# SET/GET commands), results (and flamegraphs) kept separate
 					# via the ${protocol} filename component below.
@@ -499,7 +499,7 @@ plot() {
 
 	pushd experiments/$EXP_NAME
 
-	for system in "upcall" "baseline" "upcall-evict" "baseline-evict"; do
+	for system in "kairos" "baseline" "kairos-evict" "baseline-evict"; do
 		for protocol in "ascii" "binary"; do
 			for pct in "${LOAD_LEVEL_PCTS[@]}"; do
 				if [ ! -f "perf-${system}-${protocol}-p${pct}.data" ]; then

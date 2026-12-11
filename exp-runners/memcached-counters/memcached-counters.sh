@@ -12,7 +12,7 @@ UPDATE_FRAC=0.2
 KEYSIZE="fb_key"
 VALUESIZE="fb_value"
 BENCH_TIME=60
-UPCALL_BATCH_SIZE=32
+KAIROS_BATCH_SIZE=32
 
 # QPS-vs-latency sweep: mutilate's --scan=min:max:step runs one internal
 # benchmark pass per QPS point (each for BENCH_TIME seconds) and prints one
@@ -59,24 +59,24 @@ build() {
 	# each output (see common/buildcache.sh): linux/ is a plain nested
 	# clone, gitignored by $base's own .gitignore, so it needs its own
 	# repo_state_hash rather than relying on $base's diff/status to see
-	# into it. kernel_key doesn't depend on --enable-libupcall (that's a
+	# into it. kernel_key doesn't depend on --enable-libkairos (that's a
 	# userspace configure flag, not a kernel .config difference), so this
 	# experiment's vmlinuz naturally shares a cache entry with every
 	# other memcached-family experiment's own kernel build.
 	pushd $base
-	local batch_sha kernel_key upcall_key
+	local batch_sha kernel_key kairos_key
 	batch_sha=$(git -C memcached/memcached rev-parse memcached-batch)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
-	upcall_key=$(cache_key "$kernel_key" "$batch_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$batch_sha" kairos)
 
-	if cache_get "$kernel_key" vmlinuz && cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: kernel + upcall initrd"
+	if cache_get "$kernel_key" vmlinuz && cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
+		echo "build cache hit: kernel + kairos initrd"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		make stamp-memcached-dir
 		rm -f stamp-initrd data.tar.gz
@@ -87,13 +87,13 @@ build() {
 		popd
 		popd
 		make clean
-		make -C libupcall clean
-		make -C libupcall
+		make -C libkairos clean
+		make -C libkairos
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
 	fi
 	popd
 
@@ -146,8 +146,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -158,7 +158,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -180,11 +180,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="UPCALL BOOTED"
+	TARGET_BOOT_MARKER="KAIROS BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -269,7 +269,7 @@ run() {
 	local bench_extra=""
 	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
-	for system in "upcall"; do
+	for system in "kairos"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns, net.core.somaxconn raised to match below
 		# -- memcached's listen() backlog has to absorb the whole cluster
@@ -311,7 +311,7 @@ run() {
 					# connections (ERROR Too many open connections) slightly
 					# short of the nominal -c cap.
 					_pty_send "$target_console" "$target_log" \
-						"ulimit -n 65536; UPCALL_BATCH_SIZE=$UPCALL_BATCH_SIZE memcached $mc_args &" \
+						"ulimit -n 65536; KAIROS_BATCH_SIZE=$KAIROS_BATCH_SIZE memcached $mc_args &" \
 						"MC_${system}_${iter}" \
 						30
 					mc_ret=$?
@@ -325,7 +325,7 @@ run() {
 					local load_ret=$?
 
 					if [ "$load_ret" -eq "0" ]; then
-						$target_ssh "cat /sys/kernel/debug/upcall/manager-*/counters" \
+						$target_ssh "cat /sys/kernel/debug/kairos/manager-*/counters" \
 							> "counters-${system}-0-${iter}.out"
 						fin=$?
 
@@ -358,7 +358,7 @@ run() {
 
 							if [ "$fin" -eq "0" ]; then
 								local counters="counters-${system}-${qps}-${iter}.out"
-								$target_ssh "cat /sys/kernel/debug/upcall/manager-*/counters" > "$counters"
+								$target_ssh "cat /sys/kernel/debug/kairos/manager-*/counters" > "$counters"
 								fin=$?
 							fi
 

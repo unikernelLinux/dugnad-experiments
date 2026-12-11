@@ -58,17 +58,17 @@ build() {
 	# repo_state_hash rather than relying on $base's diff/status to see
 	# into it.
 	pushd $base
-	local vanilla_sha upcalls_sha kernel_key baseline_key upcall_key
+	local vanilla_sha kairos_sha kernel_key baseline_key kairos_key
 	vanilla_sha=$(git -C memcached/memcached rev-parse vanilla)
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
 	baseline_key=$(cache_key "$kernel_key" "$vanilla_sha" baseline)
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	if cache_get "$kernel_key" vmlinuz && cache_get "$baseline_key" memcached-baseline-initrd.cpio.gz; then
 		echo "build cache hit: kernel + baseline initrd"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached
@@ -81,20 +81,20 @@ build() {
 		popd
 		make clean
 		make -j$(nproc) vmlinuz
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-baseline-initrd.cpio.gz
 		cache_put "$kernel_key" vmlinuz
 		cache_put "$baseline_key" memcached-baseline-initrd.cpio.gz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
+		echo "build cache hit: kairos initrd"
 	else
-		rm -f memcached-upcall-initrd.cpio.gz
+		rm -f memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
@@ -104,9 +104,9 @@ build() {
 		popd
 		popd
 		make init-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
 	fi
 	popd
 
@@ -159,8 +159,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-baseline-initrd.cpio.gz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -172,7 +172,7 @@ build() {
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
 	cp $base/memcached-baseline-initrd.cpio.gz "build/$EXP_NAME/memcached-baseline-initrd.cpio.gz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -194,11 +194,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="UPCALL BOOTED"
+	TARGET_BOOT_MARKER="KAIROS BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -280,7 +280,7 @@ run() {
 	local bench_extra=""
 	[ -n "$agent_flags" ] && bench_extra="$agent_flags --noload"
 
-	for system in "upcall" "baseline"; do
+	for system in "kairos" "baseline"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns, net.core.somaxconn raised to match below
 		# -- memcached's listen() backlog has to absorb the whole cluster

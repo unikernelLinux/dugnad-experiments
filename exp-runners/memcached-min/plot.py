@@ -6,8 +6,8 @@ import re
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'upcall']
-COLORS = {'baseline': 'tab:blue', 'upcall': 'tab:orange'}
+SYSTEMS = ['baseline', 'kairos']
+COLORS = {'baseline': 'tab:blue', 'kairos': 'tab:orange'}
 
 # One line per --scan QPS point, e.g.:
 #   read      123.4   45.6   50.1   60.2   70.3  200.1  250.4  300.5   498234.5   500000
@@ -60,7 +60,7 @@ else:
     ax_latency.set_xlabel('Requested QPS, target (in Millions)')
     ax_latency.set_ylabel('p99 read latency (µs)')
     ax_qps.set_ylabel('Achieved QPS (in Millions)')
-    ax_latency.set_title('Latency and achieved throughput vs. requested load — baseline vs upcall')
+    ax_latency.set_title('Latency and achieved throughput vs. requested load — baseline vs kairos')
 
     handles1, labels1 = ax_latency.get_legend_handles_labels()
     handles2, labels2 = ax_qps.get_legend_handles_labels()

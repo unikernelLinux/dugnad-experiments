@@ -63,7 +63,7 @@ DRIVER_BUILD="build/$EXP_NAME/driver"
 # pileup under a many-threaded server (memcached, 20+ threads) taking a very
 # high packet rate -- confirmed via soft-lockup traces on memcached-cotenant,
 # a sibling experiment sharing this same target config, 2026-08-28. Not an
-# upcall issue -- none of the stuck CPUs were executing upcall code.
+# kairos issue -- none of the stuck CPUs were executing kairos code.
 TARGET_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 intel_idle.max_cstate=0 processor.max_cstate=0 file-max=16384 numa_balancing=disable transparent_hugepage=never"
 DRIVER_KARGS="bnx2x.num_queues=20 sfc.rss_cpus=20 file-max=16384"
 
@@ -78,35 +78,35 @@ build() {
 	# repo_state_hash rather than relying on $base's diff/status to see
 	# into it. repo_state_hash(".") is computed AFTER the savedconfig sed
 	# below, so it naturally differs from every other experiment's own
-	# kernel_key (CONFIG_UPCALLS_STATS=y shows up as part of the diff
+	# kernel_key (CONFIG_KAIROS_STATS=y shows up as part of the diff
 	# against HEAD) instead of colliding with their stats-disabled kernel.
 	pushd $base
 	# This experiment is the only one that needs the kernel's
-	# upcall_submit() dwell-time histogram (CONFIG_UPCALLS_STATS, gates
-	# upcalls.c's submit_ns debugfs node) -- it's off by default (see
-	# savedconfig's git history, "Disable upcall stats by default")
+	# kairos_submit() dwell-time histogram (CONFIG_KAIROS_STATS, gates
+	# kairos.c's submit_ns debugfs node) -- it's off by default (see
+	# savedconfig's git history, "Disable kairos stats by default")
 	# since it isn't free, so flip it on here and restore it once both
 	# images are built so later experiments sharing this $base tree
 	# build without it.
-	sed -i 's/^# CONFIG_UPCALLS_STATS is not set$/CONFIG_UPCALLS_STATS=y/' savedconfig
+	sed -i 's/^# CONFIG_KAIROS_STATS is not set$/CONFIG_KAIROS_STATS=y/' savedconfig
 
-	# No baseline build here -- this experiment only ever boots the upcall
+	# No baseline build here -- this experiment only ever boots the kairos
 	# kernel (see run()), so there's no vanilla-memcached configure/build
-	# pass; vmlinuz and the upcall initrd are cached independently below so
-	# an upcall-only source change doesn't force a kernel rebuild.
-	local upcalls_sha kernel_key upcall_key
-	upcalls_sha=$(git -C memcached/memcached rev-parse upcalls)
+	# pass; vmlinuz and the kairos initrd are cached independently below so
+	# an kairos-only source change doesn't force a kernel rebuild.
+	local kairos_sha kernel_key kairos_key
+	kairos_sha=$(git -C memcached/memcached rev-parse upcalls)
 	kernel_key=$(cache_key "$(repo_state_hash .)" "$(repo_state_hash linux)")
-	upcall_key=$(cache_key "$kernel_key" "$upcalls_sha" upcall)
+	kairos_key=$(cache_key "$kernel_key" "$kairos_sha" kairos)
 
 	if cache_get "$kernel_key" vmlinuz; then
 		echo "build cache hit: kernel"
 	else
-		rm -f vmlinuz upcall-initrd.cpio.gz
+		rm -f vmlinuz kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		pushd memcached
 		git checkout upcalls
@@ -118,14 +118,14 @@ build() {
 		cache_put "$kernel_key" vmlinuz
 	fi
 
-	if cache_get "$upcall_key" memcached-upcall-initrd.cpio.gz; then
-		echo "build cache hit: upcall initrd"
+	if cache_get "$kairos_key" memcached-kairos-initrd.cpio.gz; then
+		echo "build cache hit: kairos initrd"
 	else
-		rm -f memcached-upcall-initrd.cpio.gz
+		rm -f memcached-kairos-initrd.cpio.gz
 		autoreconf -i
 		./configure \
 			--with-program=memcached \
-			--enable-libupcall
+			--enable-libkairos
 		pushd memcached
 		rm stamp-initrd data.tar.gz
 		pushd memcached
@@ -135,9 +135,9 @@ build() {
 		popd
 		popd
 		make init-clean
-		make upcall-initrd.cpio.gz
-		mv upcall-initrd.cpio.gz memcached-upcall-initrd.cpio.gz
-		cache_put "$upcall_key" memcached-upcall-initrd.cpio.gz
+		make kairos-initrd.cpio.gz
+		mv kairos-initrd.cpio.gz memcached-kairos-initrd.cpio.gz
+		cache_put "$kairos_key" memcached-kairos-initrd.cpio.gz
 	fi
 
 	git checkout -- savedconfig
@@ -179,7 +179,7 @@ build() {
 	#
 	# NOTE: common/driver/build.sh reads savedconfig straight from disk
 	# ($LINUX_SRC/../savedconfig), which has already been restored to
-	# CONFIG_UPCALLS_STATS off by the `git checkout -- savedconfig` above
+	# CONFIG_KAIROS_STATS off by the `git checkout -- savedconfig` above
 	# -- so on a cache MISS the driver kernel it builds does NOT actually
 	# get the stats config (harmless: the driver never runs memcached or
 	# reads these debugfs nodes), but it does mean this experiment's
@@ -203,8 +203,8 @@ build() {
 		exit 1
 	fi
 
-	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-upcall-initrd.cpio.gz ]; then
-		echo "Upcall kernel build failed: missing output files" >&2
+	if [ ! -f $base/vmlinuz ] || [ ! -f $base/memcached-kairos-initrd.cpio.gz ]; then
+		echo "Kairos kernel build failed: missing output files" >&2
 		exit 1
 	fi
 
@@ -215,7 +215,7 @@ build() {
 	# run while this one is still booting/rebooting.
 	mkdir -p "build/$EXP_NAME"
 	cp $base/vmlinuz "build/$EXP_NAME/vmlinuz"
-	cp $base/memcached-upcall-initrd.cpio.gz "build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	cp $base/memcached-kairos-initrd.cpio.gz "build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 }
 
 # driver_boot_args / target_boot_args
@@ -237,11 +237,11 @@ driver_boot_args() {
 target_boot_args() {
 	local base=$1
 	TARGET_BOOT_KERNEL="$(pwd)/build/$EXP_NAME/vmlinuz"
-	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-upcall-initrd.cpio.gz"
+	TARGET_BOOT_INITRD="$(pwd)/build/$EXP_NAME/memcached-kairos-initrd.cpio.gz"
 	TARGET_BOOT_LABEL="$EXP_NAME"
 	TARGET_BOOT_KARGS="$TARGET_KARGS"
 	TARGET_BOOT_AFFINITY="1"
-	TARGET_BOOT_MARKER="UPCALL BOOTED"
+	TARGET_BOOT_MARKER="KAIROS BOOTED"
 }
 
 # _pty_send console log cmd marker [timeout]
@@ -336,7 +336,7 @@ run() {
 	local measure_qps_flag=""
 	[ -n "$agent_flags" ] && measure_qps_flag="-Q 1000"
 
-	for system in "upcall"; do
+	for system in "kairos"; do
 		local initrd="$kernel_build_dir/memcached-${system}-initrd.cpio.gz"
 		# -b sized to mc_conns -- the same worst-case simultaneous-
 		# connection bound already used for -c, since that's exactly the
@@ -411,8 +411,8 @@ run() {
 						fin=0
 						# Compare ascii vs binary wire protocol -- modern literature
 						# reports binary as significantly faster client/server-side;
-						# this is the upcall-relevant question of whether that gap
-						# changes under upcall vs baseline. Same loaded keyspace for
+						# this is the kairos-relevant question of whether that gap
+						# changes under kairos vs baseline. Same loaded keyspace for
 						# both, results kept separate via the ${protocol} filename
 						# component below.
 						for protocol in "ascii" "binary"; do
@@ -426,31 +426,31 @@ run() {
 							# per-request sample, filtered by level via the
 							# ${qps} filename component below.
 							for qps in $(seq $QPS_SCAN_MIN $QPS_SCAN_STEP $QPS_SCAN_MAX); do
-								# Reset the kernel's whole-syscall upcall_submit()
+								# Reset the kernel's whole-syscall kairos_submit()
 								# time histogram and every per-manager counters/
 								# dwell file right before this level (any write to
 								# either debugfs node zeroes it) so each level's
 								# dump is just that level's own distribution, not
-								# cumulative since boot. Upcall-only -- none of
+								# cumulative since boot. Kairos-only -- none of
 								# these debugfs nodes exist under the baseline
 								# kernel. managers/* is a dynamic set (one file per
 								# event_manager, e.g. per NUMA domain), hence the
 								# glob rather than a fixed path.
-								[ "$system" == "upcall" ] && $target_ssh \
-									"mount -t debugfs none /sys/kernel/debug 2>/dev/null; echo 1 > /sys/kernel/debug/upcall/submit_ns; for f in /sys/kernel/debug/upcall/managers/*; do echo 1 > \"\$f\"; done 2>/dev/null"
+								[ "$system" == "kairos" ] && $target_ssh \
+									"mount -t debugfs none /sys/kernel/debug 2>/dev/null; echo 1 > /sys/kernel/debug/kairos/submit_ns; for f in /sys/kernel/debug/kairos/managers/*; do echo 1 > \"\$f\"; done 2>/dev/null"
 
 								$ssh "ulimit -n 65536; mutilate $protocol_flag -s $target_ip -D 96 -d 96 -c $AGENT_CONNS -C $DRIVER_CONNS $bench_extra $measure_qps_flag -u $UPDATE_FRAC -i fb_ia --keysize=$KEYSIZE --valuesize=$VALUESIZE -r $KEYSPACE -q $qps --time=$((WARMUP_TIME + BENCH_TIME)) --save=/tmp/mutilate-${system}-${protocol}-${iter}-${qps}.stats > /tmp/mutilate-${system}-${protocol}-${iter}-${qps}.out 2>&1"
 								fin=$?
 
-								[ "$system" == "upcall" ] && $target_ssh \
-									"cat /sys/kernel/debug/upcall/submit_ns" \
+								[ "$system" == "kairos" ] && $target_ssh \
+									"cat /sys/kernel/debug/kairos/submit_ns" \
 									> "submit_ns-${protocol}-${iter}-${qps}.txt"
 
-								# One section per manager id (upcall_mgr_show's own
+								# One section per manager id (kairos_mgr_show's own
 								# per-cpu counters line, then that cpu's non-empty
-								# dwell buckets) -- see upcalls.c, managers/<id>.
-								[ "$system" == "upcall" ] && $target_ssh \
-									"for f in /sys/kernel/debug/upcall/managers/*; do echo \"=mgr \$(basename \$f)\"; cat \"\$f\"; done 2>/dev/null" \
+								# dwell buckets) -- see kairos.c, managers/<id>.
+								[ "$system" == "kairos" ] && $target_ssh \
+									"for f in /sys/kernel/debug/kairos/managers/*; do echo \"=mgr \$(basename \$f)\"; cat \"\$f\"; done 2>/dev/null" \
 									> "managers-${protocol}-${iter}-${qps}.txt"
 
 								[ "$fin" -ne "0" ] && break

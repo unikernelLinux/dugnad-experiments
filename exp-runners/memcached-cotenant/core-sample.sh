@@ -1,7 +1,7 @@
 #!/bin/bash
-# Every $1 seconds, dumps /sys/kernel/debug/upcall/owners (per-core upcall
+# Every $1 seconds, dumps /sys/kernel/debug/kairos/owners (per-core kairos
 # manager ownership) with a "T <t>" timestamp header, until killed.
-# Upcall-only -- the debugfs file doesn't exist under the baseline images.
+# Kairos-only -- the debugfs file doesn't exist under the baseline images.
 #
 # Also dumps each CPU's cumulative softirq jiffies from /proc/stat (field 8
 # of each "cpuN ..." line), as separate "softirq N: S" lines in the same
@@ -17,6 +17,6 @@ t0=$EPOCHSECONDS
 while true; do
 	sleep "$interval"
 	echo "T $((EPOCHSECONDS - t0))"
-	cat /sys/kernel/debug/upcall/owners 2>/dev/null
+	cat /sys/kernel/debug/kairos/owners 2>/dev/null
 	awk '/^cpu[0-9]/ { sub(/^cpu/, "", $1); print "softirq " $1 ": " $8 }' /proc/stat
 done
