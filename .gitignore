@@ -5,3 +5,6 @@ exp-runners/event-stress/result_preprocessor
 exp-runners/memcached-flame/FlameGraph
 build
 build-cache
+cloudlab/scheduled
+cloudlab/manifest.json
+cloudlab/ssh_config

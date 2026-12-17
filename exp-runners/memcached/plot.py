@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-SYSTEMS = ['baseline', 'dugnad', 'baseline-evict', 'dugnad-evict']
+SYSTEMS = ['baseline', 'dugnad', 'dugnad-machine', 'baseline-evict', 'dugnad-evict']
 # ascii vs binary wire protocol -- kept as fully separate plots (separate
 # output files), not overlaid, so a protocol-driven shift in the
 # baseline/dugnad comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange',
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange', 'dugnad-machine': 'tab:green',
           'baseline-evict': 'tab:purple', 'dugnad-evict': 'tab:red'}
 
 # Mirrors memcached.sh's own WARMUP_TIME -- samples before this cutoff (by

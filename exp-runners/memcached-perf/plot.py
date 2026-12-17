@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import math
 import os
 import sys
 
@@ -8,15 +9,15 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'common'))
 from perfstat import parse_perfstat_csv, compute_ipc  # noqa: E402
 
-SYSTEMS = ['baseline', 'dugnad', 'baseline-evict', 'dugnad-evict']
+SYSTEMS = ['baseline', 'dugnad', 'dugnad-machine', 'baseline-evict', 'dugnad-evict']
 # ascii vs binary wire protocol -- kept as fully separate tables/plots
 # (separate output files), not overlaid, so a protocol-driven shift in the
 # baseline/dugnad comparison itself isn't visually muddled together with it.
 PROTOCOLS = ['ascii', 'binary']
-COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange',
+COLORS = {'baseline': 'tab:blue', 'dugnad': 'tab:orange', 'dugnad-machine': 'tab:green',
           'baseline-evict': 'tab:purple', 'dugnad-evict': 'tab:red'}
 # Distinct marker shapes too, not just color -- readable in black and white.
-MARKERS = {'baseline': 'o', 'dugnad': 's',
+MARKERS = {'baseline': 'o', 'dugnad': 's', 'dugnad-machine': '^',
            'baseline-evict': 'v', 'dugnad-evict': 'D'}
 
 # Mirrors memcached-perf.sh's own LOAD_LEVEL_PCTS.
@@ -31,6 +32,7 @@ EVENTS = [
 
 for protocol in PROTOCOLS:
     counters = {}
+    llc_title = 'LLC-load-misses'
     for system in SYSTEMS:
         for pct in LOAD_LEVEL_PCTS:
             path = f'perfstat-{system}-{protocol}-p{pct}.csv'
@@ -38,7 +40,16 @@ for protocol in PROTOCOLS:
                 print(f'no perfstat file found for {system}/{protocol}/p{pct}, skipping')
                 continue
             print(f'loading {path} …', flush=True)
-            counters[(system, pct)] = parse_perfstat_csv(path)
+            c = parse_perfstat_csv(path)
+            # AMD Zen has no LLC-load-misses; cloudlab/run.sh adds an amd_l3
+            # PMU event there. It counts all L3 misses of all cores, not
+            # only loads, so do not compare it with the Intel event.
+            if math.isnan(c.get('LLC-load-misses', math.nan)):
+                for name, value in c.items():
+                    if str(name).startswith('amd_l3/') and not math.isnan(value):
+                        c['LLC-load-misses'] = value
+                        llc_title = name
+            counters[(system, pct)] = c
 
     if not counters:
         print(f'no data found for {protocol}')
@@ -60,7 +71,8 @@ for protocol in PROTOCOLS:
                 if (s, pct) in counters else f'{"n/a":>18}'
                 for s in SYSTEMS
             )
-            print(f'{event:<26}{row}')
+            label = llc_title if event == 'LLC-load-misses' else event
+            print(f'{label:<26}{row}')
         for system in SYSTEMS:
             if (system, pct) in counters:
                 print(f'{system}/{protocol}/p{pct} IPC: {compute_ipc(counters[(system, pct)]):.3f}')
@@ -79,7 +91,7 @@ for protocol in PROTOCOLS:
             if xs:
                 ax.plot(xs, ys, marker=MARKERS[system], color=COLORS[system], label=system)
         ax.set_yscale('log')
-        ax.set_title(event, fontsize=9)
+        ax.set_title(llc_title if event == 'LLC-load-misses' else event, fontsize=9)
         ax.set_xlabel('% of TARGET_QPS')
 
     axes[0].legend(fontsize='small')

@@ -1,0 +1,4 @@
+# CloudLab's geni-lib. The PyPI release is Python 2 only.
+geni-lib @ git+https://gitlab.flux.utah.edu/emulab/geni-lib.git@a56ff2496cceb35c383e19921737f87625d63ca8
+# Imported by geni-lib but not declared by it.
+six

@@ -1,0 +1,3 @@
+MAX_QPS=4000000
+SERVER_PORT=eth4
+SYSTEMS="dugnad baseline"
