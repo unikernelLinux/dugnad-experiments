@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build the kernel, a second kernel with CONFIG_DUGNAD_STATS, the two memcached
+# Build the kernel, a second kernel with CONFIG_DUGNAD_STATS and
+# CONFIG_DUGNAD_ANCHOR_STATS, the two memcached
 # appliance images and the mutilate bundle for CloudLab, then boot each image
 # once in QEMU.
 #
@@ -65,10 +66,11 @@ mkdir "$out/kstats"
 git -C "$base/linux" archive HEAD | tar -x -C "$out/kstats"
 [ ! -f "$out/linux.diff" ] || patch -d "$out/kstats" -p1 -s < "$out/linux.diff"
 cp "$base/linux/.config" "$out/kstats/.config"
-(cd "$out/kstats" && scripts/config -e DUGNAD_STATS && make olddefconfig &&
+(cd "$out/kstats" && scripts/config -e DUGNAD_STATS -e DUGNAD_ANCHOR_STATS && make olddefconfig &&
  make -j"$(nproc)" LOCALVERSION="${release#"$(make -s kernelversion)"}" bzImage) > "$out/kernel-stats-build.log" 2>&1 ||
 	{ tail -n 20 "$out/kernel-stats-build.log"; exit 1; }
 grep -q '^CONFIG_DUGNAD_STATS=y' "$out/kstats/.config" || { echo "the stats kernel has no CONFIG_DUGNAD_STATS"; exit 1; }
+grep -q '^CONFIG_DUGNAD_ANCHOR_STATS=y' "$out/kstats/.config" || { echo "the stats kernel has no CONFIG_DUGNAD_ANCHOR_STATS"; exit 1; }
 [ "$(cat "$out/kstats/include/config/kernel.release")" == "$release" ] ||
 	{ echo "the stats kernel has release $(cat "$out/kstats/include/config/kernel.release"), the tree has $release"; exit 1; }
 cp "$out/kstats/arch/x86/boot/bzImage" "$out/vmlinuz-stats"

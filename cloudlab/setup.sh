@@ -58,9 +58,11 @@ grep -q '^jump ' <<< "$nodes" && grep -q '^server ' <<< "$nodes" || { echo "no j
 	while read -r name ip host port; do
 		printf 'Host %s-public\n  HostName %s\n  Port %s\n' "$name" "$host" "$port"
 		if [ "$name" == jump ]; then
-			printf 'Host jump\n  HostName %s\n  Port %s\n' "$host" "$port"
+			printf 'Host jump\n  HostName %s\n  Port %s\n  ControlPath ~/.ssh/cm-%%C\n' "$host" "$port"
 		else
 			printf 'Host %s\n  HostName %s\n  ProxyJump jump\n' "$name" "$ip"
+			# Not the server: it reboots at each arm.
+			[ "$name" == server ] || printf '  ControlPath ~/.ssh/cm-%%C\n'
 		fi
 		[ "$name" == server ] &&
 			printf 'Host server-exp\n  HostName %s\n  User root\n  PubkeyAuthentication no\n  ProxyJump jump\n' "$ip"
@@ -77,35 +79,47 @@ P
 rm "$cfg.tmp"
 
 s() { ssh -n -F "$cfg" -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+lock() { ssh -F "$cfg" -o BatchMode=yes -o ConnectTimeout=10 "$1" "sudo bash -s $2" < lockdown.sh > /dev/null; }
+# Try again only when ssh cannot connect (255), not when the command fails.
+retry() {
+	local rc i
+	for i in 1 2 3; do
+		"$@" && return
+		rc=$?
+		[ $rc -ne 255 ] && return $rc
+		sleep 10
+	done
+	return $rc
+}
 names=$(cut -d' ' -f1 <<< "$nodes")
 others=$(grep -vx jump <<< "$names")
 
 echo "== all nodes answer on the LAN, through the jump node"
-for n in $others; do s "$n" true || { echo "$n: no answer" >&2; exit 1; }; done
+for n in $others; do retry s "$n" true || { echo "$n: no answer" >&2; exit 1; }; done
 
-from=$(s jump 'echo ${SSH_CONNECTION%% *}')
+from=$(retry s jump 'echo ${SSH_CONNECTION%% *}')
 echo "== lock down, ssh to the jump node only from $from"
 for n in $names; do
 	[ "$n" == jump ] && allow=$from || allow=
-	ssh -F "$cfg" -o BatchMode=yes -o ConnectTimeout=10 "$n" "sudo bash -s $allow" < lockdown.sh > /dev/null ||
+	retry lock "$n" "$allow" ||
 		{ echo "$n: lockdown failed" >&2; exit 1; }
 done
-s jump true || { echo "jump: no access after lockdown" >&2; exit 1; }
+retry s jump true || { echo "jump: no access after lockdown" >&2; exit 1; }
 
 echo "== turn off the public ports of the drivers"
 # CloudLab mounts /proj and /share with "hard": a process that uses them hangs
 # when the port is off.
 for n in $others; do
 	[ "$n" == server ] && continue
-	s "$n" 'sudo umount -a -t nfs,nfs4 && [ -z "$(findmnt -n -t nfs,nfs4)" ]' ||
+	retry s "$n" 'sudo umount -a -t nfs,nfs4 && [ -z "$(findmnt -n -t nfs,nfs4)" ]' ||
 		{ echo "$n: cannot unmount NFS" >&2; exit 1; }
-	s "$n" 'mac=$(grep -o "emulabcnet=[^ ]*" /proc/cmdline | cut -d= -f2); dev=$(ip -br link | awk -v m=$mac "\$3 == m { print \$1 }"); sudo ip link set $dev down && ip -br link show $dev | grep -q DOWN' ||
+	retry s "$n" 'mac=$(grep -o "emulabcnet=[^ ]*" /proc/cmdline | cut -d= -f2); dev=$(ip -br link | awk -v m=$mac "\$3 == m { print \$1 }"); sudo ip link set $dev down && ip -br link show $dev | grep -q DOWN' ||
 		{ echo "$n: public port is not off" >&2; exit 1; }
 done
 
 echo "== check"
 for n in $others; do
-	s "$n" true || { echo "$n: no answer on the LAN" >&2; exit 1; }
+	retry s "$n" true || { echo "$n: no answer on the LAN" >&2; exit 1; }
 	if s "$n-public" true 2> /dev/null; then echo "$n: still open on the public network" >&2; exit 1; fi
 done
 echo "ready: $(wc -w <<< "$names") nodes, SSH_CONFIG=$cfg"

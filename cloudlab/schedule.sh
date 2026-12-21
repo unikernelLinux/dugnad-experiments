@@ -19,12 +19,16 @@
 # CLUSTER in the environment sets the cluster of all nodes (for example
 # emulab.net). Without it, the cluster is utah.cloudlab.us.
 #
+# BUILD in the environment names a directory that cloudlab/build.sh made
+# earlier: the run uses it, and there is no build of the current sources.
+#
 # RES_ID in the environment names a reservation that exists (for example after
 # a timeout): no new one is made. Give the same START_AT as its start time.
 #
 # The parameter file goes to cloudlab/run.sh. SERVER_PORT in it sets the
 # serverPort parameter of the profile. SERVER_LINK_SPEED and MASTER_LINK_SPEED
-# in it set serverSpeed and masterSpeed: the profile requests the speed that
+# in it set serverSpeed and masterSpeed, and MASTERS sets masters (the number
+# of drivers that get masterSpeed): the profile requests the speed that
 # run.sh checks.
 #
 # The run uses a new ssh key, made here and deleted after a successful run.
@@ -32,7 +36,8 @@
 # reservation stay for diagnosis until CloudLab expires them.
 # Each run has its own ssh config and manifest in cloudlab/scheduled/, so runs
 # can overlap.
-set -e
+set -eE
+trap 'echo "schedule.sh stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 PROJECT=Kairos
 PROFILE=memcached-dry
 CLUSTER=${CLUSTER:-utah.cloudlab.us}
@@ -42,6 +47,23 @@ export PATH=$HOME/.local/bin:$PATH
 # timeout the reservation can exist anyway.
 portal-cli() { command portal-cli --timeout 300 "$@"; }
 
+# portal-cli exit status 1 is no answer (timeout); 244 and up is HTTP 5xx.
+# Other failures are an answer from CloudLab.
+no_answer() { [ "$1" -eq 1 ] || [ "$1" -ge 244 ]; }
+
+# api <portal-cli arguments>: only for calls that are safe to repeat.
+api() {
+	local n rc
+	for n in 1 2 3 4 5; do
+		portal-cli "$@" && return
+		rc=$?
+		no_answer $rc || return $rc
+		echo "$(date -u +%FT%TZ) no answer from CloudLab for '$1 $2' (try $n of 5)" >&2
+		[ $n -eq 5 ] || sleep 60
+	done
+	return $rc
+}
+
 cd "$(dirname "$0")/.."
 PORTAL_TOKEN=$(cat ~/.config/cloudlab/token)
 export PORTAL_TOKEN
@@ -49,7 +71,11 @@ state_dir=$PWD/cloudlab/scheduled
 units=~/.config/systemd/user
 
 # field <name>: read one top-level field of the JSON on stdin
-field() { python3 -c 'import json, sys; v = json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
+# (empty if there is no JSON or no such field)
+field() { python3 -c 'import json, sys
+try: v = json.load(sys.stdin).get(sys.argv[1])
+except Exception: v = None
+print("" if v is None else v)' "$1"; }
 
 run() {
 	source "$state_dir/$1.env"
@@ -60,13 +86,20 @@ run() {
 	echo "$(date -u +%FT%TZ) wait for experiment $NAME ($EXP_ID)"
 	while :; do
 		status=$(portal-cli experiment get --experiment-id "$EXP_ID" | field status) || status=
+		[ -n "$status" ] || echo "$(date -u +%FT%TZ) no status from CloudLab, next try in 60 s"
 		[ "$status" == ready ] && break
 		[ "$status" == failed ] && { echo "the experiment failed; the reason is in the web portal"; exit 1; }
 		[ "$(date +%s)" -lt "$(date -d "$EXPIRES" +%s)" ] || { echo "not ready before $EXPIRES, last status '$status'"; exit 1; }
 		sleep 60
 	done
 
-	portal-cli experiment manifests get --experiment-id "$EXP_ID" > "$state_dir/$NAME.manifest.json"
+	# The API can time out: try until the reservation ends.
+	until portal-cli experiment manifests get --experiment-id "$EXP_ID" > "$state_dir/$NAME.manifest.json" &&
+	      [ -s "$state_dir/$NAME.manifest.json" ]; do
+		echo "$(date -u +%FT%TZ) no manifest from CloudLab, next try in 60 s"
+		[ "$(date +%s)" -lt "$(date -d "$EXPIRES" +%s)" ] || { echo "no manifest before $EXPIRES"; exit 1; }
+		sleep 60
+	done
 	cloudlab/setup.sh "$state_dir/$NAME.manifest.json" "$CL_USER" "$KEY" "$SSH_CONFIG"
 
 	for e in $EXPERIMENTS; do
@@ -95,8 +128,8 @@ run() {
 # Terminate the experiment, delete the reservation, and remove the key, the
 # state and the systemd units of the run in the loaded state file.
 release() {
-	portal-cli experiment terminate --experiment-id "$EXP_ID" || echo "could not terminate experiment $EXP_ID"
-	portal-cli resgroup delete --resgroup-id "$RES_ID" || echo "could not delete reservation $RES_ID"
+	api experiment terminate --experiment-id "$EXP_ID" || echo "could not terminate experiment $EXP_ID"
+	api resgroup delete --resgroup-id "$RES_ID" || echo "could not delete reservation $RES_ID"
 	rm -f "$KEY" "$KEY.pub"
 	mv "$state_dir/$NAME.env" "$state_dir/$NAME.done"
 	systemctl --user disable "cloudlab-$NAME.timer" || true
@@ -119,13 +152,14 @@ fi
 server_type=$1 drivers=$2 params=$3; shift 3
 experiments=$*
 mkdir -p "$state_dir" "$units"
-param_arg=() server_port= server_speed= master_speed=
+param_arg=() server_port= server_speed= master_speed= masters=1
 if [ "$params" != - ]; then
 	params=$(realpath "$params")
 	param_arg=("$params")
 	server_port=$(source "$params"; echo "$SERVER_PORT")
 	server_speed=$(source "$params"; echo "$SERVER_LINK_SPEED")
 	master_speed=$(source "$params"; echo "$MASTER_LINK_SPEED")
+	masters=$(source "$params"; echo "${MASTERS:-1}")
 fi
 
 secs=0
@@ -138,7 +172,12 @@ done
 hours=$(( (secs + 3599) / 3600 + 1 ))
 
 # Before the reservation: a build can take longer than the wait for the nodes.
-build=$(cloudlab/build.sh) || exit 1
+if [ -n "$BUILD" ]; then
+	build=$(realpath "$BUILD")
+	[ -f "$build/SOURCES" ] || { echo "no build in $BUILD" >&2; exit 1; }
+else
+	build=$(cloudlab/build.sh) || exit 1
+fi
 
 name=dugnad-$(date -u +%m%d%H%M)
 python3 - "urn:publicid:IDN+$CLUSTER+authority+cm" "$server_type" "$drivers" "$JUMP_TYPE" > "$state_dir/$name.nodes.json" <<'P' || { rm "$state_dir/$name.nodes.json"; echo "drivers must be type:count,type:count" >&2; exit 1; }
@@ -152,8 +191,8 @@ for part in drivers.split(","):
 count[jump] = count.get(jump, 0) + 1
 print(json.dumps({"nodetypes": [{"urn": urn, "nodetype": t, "count": c} for t, c in count.items()]}))
 P
-bindings=$(python3 -c 'import json, sys; print(json.dumps(dict(zip(["serverType", "serverPort", "drivers", "jumpType", "cluster", "serverSpeed", "masterSpeed"], sys.argv[1:]))))' \
-	"$server_type" "$server_port" "$drivers" "$JUMP_TYPE" "$CLUSTER" "$server_speed" "$master_speed")
+bindings=$(python3 -c 'import json, sys; print(json.dumps(dict(zip(["serverType", "serverPort", "drivers", "jumpType", "cluster", "serverSpeed", "masterSpeed", "masters"], sys.argv[1:]))))' \
+	"$server_type" "$server_port" "$drivers" "$JUMP_TYPE" "$CLUSTER" "$server_speed" "$master_speed" "$masters")
 
 if [ -n "$START_AT" ]; then
 	# In two steps: with -u, date reads the time as UTC, not as local time.
@@ -162,7 +201,8 @@ if [ -n "$START_AT" ]; then
 	expires=$(date -u -d "$start +$hours hours" +%FT%TZ)
 	when="$(date -d "$start") to $(date -d "$expires")"
 else
-	slot=$(portal-cli resgroup search --project $PROJECT --duration $hours --nodetypes "@$state_dir/$name.nodes.json")
+	slot=$(api resgroup search --project $PROJECT --duration $hours --nodetypes "@$state_dir/$name.nodes.json") ||
+		{ echo "the search for a time slot failed. Nothing was reserved or created." >&2; rm "$state_dir/$name.nodes.json"; exit 1; }
 	start=$(field start_at <<< "$slot") expires=$(field expires_at <<< "$slot")
 	[ -n "$start" ] && [ -n "$expires" ] || { echo "no time slot in the answer: $slot" >&2; exit 1; }
 	when="the first that CloudLab accepts: now, then each full hour, at the latest $(date -d "$start")"
@@ -183,22 +223,35 @@ EOF
 read -r -p "Reserve and schedule? [y/N] " answer
 [ "$answer" == y ] || { rm "$state_dir/$name.nodes.json"; exit 1; }
 
-res_ids() { portal-cli resgroup list | python3 -c 'import json, sys; print("\n".join(sorted(r["id"] for r in json.load(sys.stdin)["resgroups"])))'; }
+res_ids() {
+	local out
+	out=$(api resgroup list) || { echo "portal-cli resgroup list failed: ${out:0:300}" >&2; return 1; }
+	python3 -c 'import json, sys; print("\n".join(sorted(r["id"] for r in json.load(sys.stdin)["resgroups"])))' <<< "$out" 2> /dev/null ||
+		{ echo "portal-cli resgroup list gave no reservation list: ${out:0:300}" >&2; return 1; }
+}
 
 # try_reserve <time arguments>: sets res_id if CloudLab made the reservation,
 # else the answer is in res.
 try_reserve() {
-	local before
-	before=$(res_ids) || true
-	res=$(portal-cli resgroup create --reason "Dugnad experiments: $experiments" --project $PROJECT \
-		--nodetypes "@$state_dir/$name.nodes.json" "$@" 2>&1) || true
-	res_id=$(field id <<< "$res" 2> /dev/null) || res_id=
-	[ -n "$res_id" ] && return
-	# After a timeout the reservation can exist anyway. Without this check,
-	# the next attempt competes with it.
-	grep -qi 'timed out' <<< "$res" || return 0
-	res_id=$(comm -13 <(echo "$before") <(res_ids) | head -1) || res_id=
-	[ -z "$res_id" ] || echo "timeout, but CloudLab made reservation $res_id"
+	local before after n rc
+	before=$(res_ids) || { echo "Nothing was reserved or created." >&2; rm "$state_dir/$name.nodes.json"; exit 1; }
+	for n in 1 2 3 4 5; do
+		rc=0
+		res=$(portal-cli resgroup create --reason "Dugnad experiments: $experiments" --project $PROJECT \
+			--nodetypes "@$state_dir/$name.nodes.json" "$@" 2>&1) || rc=$?
+		res_id=$(field id <<< "$res" 2> /dev/null) || res_id=
+		[ -n "$res_id" ] && return
+		no_answer $rc || return 0
+		# After a timeout the reservation can exist anyway. Without this
+		# check, the next attempt competes with it.
+		echo "no answer from CloudLab for the reservation (try $n of 5): $res"
+		sleep 60
+		after=$(res_ids) || { echo "Cannot tell if CloudLab made a reservation: look with portal-cli resgroup list (RES_ID=<id> uses it)" >&2
+			rm "$state_dir/$name.nodes.json"; exit 1; }
+		res_id=$(comm -13 <(echo "$before") <(echo "$after") | head -1) || res_id=
+		[ -n "$res_id" ] && { echo "CloudLab made reservation $res_id"; return; }
+	done
+	return 0
 }
 
 # The search offers later times than necessary (it never offers the present
@@ -244,12 +297,35 @@ fi
 key=~/.ssh/cloudlab-$name
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
 
-if ! exp=$(portal-cli experiment create --name "$name" --project $PROJECT --profile-name $PROFILE \
-	--profile-project $PROJECT "${start_arg[@]}" --duration $hours --bindings "$bindings" \
-	--sshpubkey "$(cat "$key.pub")") || [ -z "$(field id <<< "$exp")" ]; then
-	echo "no experiment: $exp" >&2
-	portal-cli resgroup delete --resgroup-id "$res_id"
-	rm -f "$key" "$key.pub"
+# exp_by_name: the experiment $name as JSON, empty if there is none
+exp_by_name() {
+	local out
+	out=$(api experiment list) || return 1
+	python3 -c 'import json, sys
+try: l = json.load(sys.stdin)["experiments"]
+except Exception: sys.exit(1)
+print(next((json.dumps(e) for e in l if e.get("name") == sys.argv[1]), ""))' "$name" <<< "$out"
+}
+
+for n in 1 2 3 4 5; do
+	rc=0
+	exp=$(portal-cli experiment create --name "$name" --project $PROJECT --profile-name $PROFILE \
+		--profile-project $PROJECT "${start_arg[@]}" --duration $hours --bindings "$bindings" \
+		--sshpubkey "$(cat "$key.pub")") || rc=$?
+	[ -n "$(field id <<< "$exp")" ] && break
+	no_answer $rc || break
+	# After a timeout the experiment can exist anyway.
+	echo "no answer from CloudLab for the creation of experiment $name (try $n of 5)"
+	sleep 60
+	exp=$(exp_by_name) || { echo "cannot read the experiment list" >&2; break; }
+	[ -n "$exp" ] && { echo "CloudLab made experiment $name"; break; }
+done
+if [ -z "$(field id <<< "$exp")" ]; then
+	echo "the creation of experiment $name failed: $exp" >&2
+	echo "After a timeout the experiment can exist anyway: look with portal-cli experiment list." >&2
+	echo "Now deleting reservation $res_id." >&2
+	portal-cli resgroup delete --resgroup-id "$res_id" || echo "reservation $res_id was not deleted" >&2
+	rm -f "$key" "$key.pub" "$state_dir/$name.nodes.json"
 	exit 1
 fi
 

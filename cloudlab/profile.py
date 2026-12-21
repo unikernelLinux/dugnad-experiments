@@ -18,8 +18,10 @@ pc.defineParameter("cluster", "Cluster of all nodes (utah.cloudlab.us, emulab.ne
                    portal.ParameterType.STRING, "utah.cloudlab.us")
 pc.defineParameter("serverSpeed", "Speed (Mb/s) to request for the LAN port of the server. Empty: any",
                    portal.ParameterType.STRING, "")
-pc.defineParameter("masterSpeed", "Speed (Mb/s) to request for the LAN port of driver1. Empty: any",
+pc.defineParameter("masterSpeed", "Speed (Mb/s) to request for the LAN port of each master. Empty: any",
                    portal.ParameterType.STRING, "")
+pc.defineParameter("masters", "Number of mutilate masters: driver1 to driverN",
+                   portal.ParameterType.STRING, "1")
 params = pc.bindParameters()
 
 # setup.sh passed on xl170 and m510. It is not tested on d430 and d710.
@@ -55,7 +57,7 @@ nodes = [("server", params.serverType, "192.168.1.1", params.serverPort, params.
          ("jump", params.jumpType or driver_types[0], "192.168.1.2", "", "")]
 for i, hwtype in enumerate(driver_types, 1):
     nodes.append(("driver%d" % i, hwtype, "192.168.1.%d" % (10 + i), "",
-                  params.masterSpeed if i == 1 else ""))
+                  params.masterSpeed if i <= int(params.masters) else ""))
 
 for name, hwtype, addr, port, speed in nodes:
     node = request.RawPC(name)
